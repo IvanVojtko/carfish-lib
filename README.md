@@ -25,6 +25,7 @@ specific to each platform.
 | Service discovery, channel setup | ✅ |
 | Video sink: H.264 setup / focus / ACK flow control, ackless HUs | ✅ (encoder is yours) |
 | Media audio sink, gated on audio focus | ✅ (capture is yours) |
+| Navigation voice on the guidance sink: silence gate, ducking focus | ✅ (capture is yours) |
 | Touch (with the F-Auto touch-mapping rules), keys, rotary / relative events | ✅ |
 | Sensors: night mode, driving status, fuel / EV battery + range | ✅ |
 | Car microphone (opened by the voice button) | ✅ |
@@ -33,7 +34,7 @@ specific to each platform.
 | Media playback status (now playing on the car's own screens) | ✅ |
 | USB: AOA start detection + FunctionFS accessory gadget (root helper) | ✅ |
 | Wireless: WPP over BlueZ RFCOMM, WiFi join + routing via connman (root helper) | ✅ |
-| Guidance / system audio, H.265, multi-touch, WPP-over-TCP reconnect | ❌ planned |
+| System audio, H.265, multi-touch, WPP-over-TCP reconnect | ❌ planned |
 
 ## Layout
 

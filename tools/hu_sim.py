@@ -9,13 +9,15 @@ real car.
 
 It reuses fake_hu.py's AAP protocol (framing, TLS, service discovery) and acts as
 the head unit:
-  * advertises a video sink, a media-audio sink (48 kHz stereo), touch input,
-    sensors and a microphone -- the same services a real car offers;
+  * advertises a video sink, a media-audio sink (48 kHz stereo), a navigation
+    voice sink (16 kHz mono), touch input, sensors and a microphone -- the same
+    services a real car offers -- and grants audio focus (--sync-focus answers
+    the voice's may-duck request with LOSS, as Ford SYNC 4 does);
   * can mimic a specific car's screen via --res / --margins / --touch (the Ford
     Mustang Mach-E / SYNC 4.0 is the built-in default preset);
   * decodes the H.264 stream with ffmpeg and shows it with OpenCV;
   * maps window clicks to the advertised touch resolution and sends them back;
-  * pipes the received PCM to ffplay.
+  * pipes the received PCM (media and navigation voice) to ffplay.
 
 The phone app must be in TCP server mode (listening on 5277). Run the desktop
 build of the app, press Start (TCP server), then:
@@ -48,7 +50,7 @@ except ImportError as e:
 
 
 class HeadUnitSim(fake_hu.FakeHeadUnit):
-    def __init__(self, sock, pb, res, margins, touch, aap_version, scale):
+    def __init__(self, sock, pb, res, margins, touch, aap_version, scale, sync_focus=False):
         # Reuse the base protocol machinery; /dev/null stands in for the file
         # recorder and the huge frame count disables the scripted bye-bye.
         super().__init__(sock, pb, os.devnull, frames=10 ** 9, res=res)
@@ -60,6 +62,10 @@ class HeadUnitSim(fake_hu.FakeHeadUnit):
         self.ignore_sdr = int(os.environ.get("SIM_IGNORE_SDR", "0"))
         self.new_tls()
         self.media_audio_channel = None
+        self.voice_channel = None        # navigation voice (guidance sink, service id 7)
+        self.voice_session = None
+        self.voice = None                # ffplay for the voice, started on its first START
+        self.sync_focus = sync_focus
         self.nav_channel = None          # instrument-cluster nav (service id 6)
         self.np_channel = None           # now playing (media playback status, service id 9)
         self.np_last = None
@@ -148,6 +154,12 @@ class HeadUnitSim(fake_hu.FakeHeadUnit):
         ac = audio.media_sink_service.audio_configs.add()
         ac.sample_rate, ac.bits_per_sample, ac.channels = 48000, 16, 2
 
+        voice = r.services.add(id=7)
+        voice.media_sink_service.codec_type = pb.CODEC_PCM
+        voice.media_sink_service.audio_type = pb.AUDIO_GUIDANCE
+        vc = voice.media_sink_service.audio_configs.add()
+        vc.sample_rate, vc.bits_per_sample, vc.channels = 16000, 16, 1
+
         inp = r.services.add(id=2)
         inp.input_source_service.touchscreen.add(width=self.touch_w, height=self.touch_h)
 
@@ -170,7 +182,7 @@ class HeadUnitSim(fake_hu.FakeHeadUnit):
         r.services.add(id=9).media_playback_service.SetInParent()
 
         print(f"HU: advertising video {self.w}x{self.h} margins {self.margin_w}x{self.margin_h}, "
-              f"touch {self.touch_w}x{self.touch_h}, media audio 48k stereo, cluster nav, now playing")
+              f"touch {self.touch_w}x{self.touch_h}, media audio 48k stereo, voice 16k mono, cluster nav, now playing")
         return r.SerializeToString()
 
     def start_audio(self):
@@ -191,6 +203,24 @@ class HeadUnitSim(fake_hu.FakeHeadUnit):
              "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", "pipe:0"],
             stdin=subprocess.PIPE)
         print("HU: playing media audio")
+
+    def start_voice(self):
+        if self.voice:
+            return
+        dump = os.environ.get("SIM_VOICE_DUMP")
+        if dump:
+            # Raw s16le 16 kHz mono navigation voice to a file.
+            class _Dump:
+                def __init__(self, path):
+                    self.stdin = open(path, "wb", buffering=0)
+            self.voice = _Dump(dump)
+            print(f"HU: writing navigation voice to {dump}")
+            return
+        self.voice = subprocess.Popen(
+            ["ffplay", "-hide_banner", "-loglevel", "error", "-nodisp", "-autoexit",
+             "-f", "s16le", "-ar", "16000", "-ac", "1", "-i", "pipe:0"],
+            stdin=subprocess.PIPE)
+        print("HU: playing navigation voice")
 
     # --- the network side: handshake, then service the phone -----------------
     def net_loop(self):
@@ -233,9 +263,14 @@ class HeadUnitSim(fake_hu.FakeHeadUnit):
             elif mid == 16:
                 print("HU: BYEBYE")
                 self.running = False
-            elif mid == 18:  # AUDIO_FOCUS_REQUEST -> grant (GAIN), or LOSS on release
+            elif mid == 18:  # AUDIO_FOCUS_REQUEST -> grant, or LOSS on release
                 req = pb.AudioFocusRequest.FromString(body)
-                state = 3 if req.request == 4 else 1
+                if req.request == 4:    # RELEASE
+                    state = 3           # LOSS
+                elif req.request == 3:  # GAIN_TRANSIENT_MAY_DUCK (navigation voice)
+                    state = 3 if self.sync_focus else 2  # Ford SYNC 4: LOSS; else GAIN_TRANSIENT
+                else:
+                    state = 1           # GAIN
                 print(f"HU: AUDIO_FOCUS_REQUEST {req.request} -> state {state}")
                 self.send(0, 19, pb.AudioFocusNotification(state=state, unsolicited=False).SerializeToString())
             return
@@ -252,6 +287,8 @@ class HeadUnitSim(fake_hu.FakeHeadUnit):
             self.send(ch, 8, pb.ChannelOpenResponse(status=0).SerializeToString(), control=True)
             if req.service_id == 5:
                 self.media_audio_channel = ch
+            elif req.service_id == 7:
+                self.voice_channel = ch
             elif req.service_id == 9:
                 self.np_channel = ch
             elif req.service_id == 6:
@@ -270,6 +307,10 @@ class HeadUnitSim(fake_hu.FakeHeadUnit):
             if ch == self.media_audio_channel:
                 self.audio_session = st.session_id
                 self.start_audio()
+            elif ch == self.voice_channel:
+                self.voice_session = st.session_id
+                self.start_voice()
+                print(f"HU: navigation voice START session {st.session_id}")
             else:
                 self.session = st.session_id
         elif mid == 0x0001:  # MEDIA_CODEC_CONFIG (SPS/PPS)
@@ -283,6 +324,13 @@ class HeadUnitSim(fake_hu.FakeHeadUnit):
                     except BrokenPipeError:
                         pass
                 self.send(ch, 0x8004, pb.MediaAck(session_id=self.audio_session or 0, ack=1).SerializeToString())
+            elif ch == self.voice_channel:
+                if self.voice and self.voice.stdin:
+                    try:
+                        self.voice.stdin.write(payload)
+                    except BrokenPipeError:
+                        pass
+                self.send(ch, 0x8004, pb.MediaAck(session_id=self.voice_session or 0, ack=1).SerializeToString())
             else:
                 self._feed_video(payload)
                 self.video_frames += 1
@@ -484,6 +532,8 @@ def main():
                     help="no window; run the protocol + decode and print progress (for CI)")
     ap.add_argument("--frames", type=int, default=60, help="headless: stop after N frames")
     ap.add_argument("--save", help="headless: write the last decoded frame to this PNG")
+    ap.add_argument("--sync-focus", action="store_true",
+                    help="answer the navigation voice's may-duck focus request with LOSS, as Ford SYNC 4 does")
     ap.add_argument("--tap", action="append", default=[], metavar="X,Y",
                     help="headless: tap this point (touch-resolution coords) before saving; repeatable")
     args = ap.parse_args()
@@ -504,7 +554,7 @@ def main():
     pb = fake_hu.load_proto()
     print(f"HU: connecting to {args.host}:{args.port} ...")
     sock = socket.create_connection((args.host, args.port), timeout=30)
-    sim = HeadUnitSim(sock, pb, res, margins, touch, (major, minor), scale)
+    sim = HeadUnitSim(sock, pb, res, margins, touch, (major, minor), scale, args.sync_focus)
     sim.save_path = args.save
     sim.taps = [tuple(int(v) for v in t.split(",")) for t in args.tap]
     try:

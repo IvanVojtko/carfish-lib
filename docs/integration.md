@@ -79,6 +79,26 @@ starts the stream when the car grants audio focus and stops it on loss. Carfish
 captures a PulseAudio monitor of a dedicated sink that the players are moved to
 (`src/media/audiosource.cpp`).
 
+**Navigation voice.** A second `AudioStream` for the car's guidance channel,
+set before `start()`:
+
+```cpp
+session->setGuidanceStream(new MyNavVoice);   // owned by the session
+```
+
+It is started with the guidance channel's format (usually 16 kHz mono) and
+runs for the whole session: keep emitting PCM (silence between prompts is
+fine, so is nothing). The library does the rest: on sound it asks the car to
+duck its own audio, holds up to 1 s until the car agrees, streams the prompt,
+and 3 s after the last sound closes the channel and gives focus back to the
+music. Capture it from a sink of its own (e.g. a PulseAudio sink your
+navigation app's stream is moved to), not from the media sink.
+
+Not every car has a guidance channel. `guidanceChannelKnown(bool)` (or
+`hasGuidanceChannel()` afterwards) says which: when it is `false`, route the
+navigation voice into the media capture instead (for PulseAudio, a loopback
+from the voice sink into the media sink), or the car never hears it.
+
 ## 4. Create the session
 
 ```cpp
@@ -115,6 +135,7 @@ not match, expired, not Google-rooted) instead of a raw TLS error later.
 | `phoneChannelReady()` | the car can show calls | push the current call with `updateCall()` |
 | `phoneAnswer()`, `phoneReject()` | call screen taps, CALL / ENDCALL buttons | drive telephony |
 | `energyStatus(pct, rangeKm, electric, low)` | the car's fuel / battery level | battery-at-arrival estimate |
+| `guidanceChannelKnown(bool)` | after discovery: whether the car has a navigation voice channel | if not, mix the voice into media audio |
 
 Connect them with the session (or an object it owns) as the context, so they go
 away with it.
