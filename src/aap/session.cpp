@@ -1,6 +1,8 @@
 #include "carfish/session.h"
 
 #include "aap.pb.h"
+#include "carfish/bluetooth.h"
+#include "carfish/bluetoothpairer.h"
 #include "carfish/transport.h"
 
 #include <QDateTime>
@@ -660,6 +662,23 @@ void Session::onServiceDiscovery(const QByteArray &body)
             // The car shows now playing on its own screens (cluster/native UI).
             m_channels.insert(ch, ChannelInfo{Kind::MediaStatus});
             log(tr("head unit shows now playing (media playback status service)"));
+        } else if (svc.has_bluetooth_service() && m_bluetoothChannel < 0 && m_config.bluetoothPairing) {
+            // The car's Bluetooth side: the phone says which phone it is, as the
+            // stock phone does (Autosail CarChannels BluetoothChannel). Some cars
+            // (Mazda Connect) keep their own screen until they have it.
+            ChannelInfo info{Kind::Bluetooth};
+            const BluetoothService &bt = svc.bluetooth_service();
+            info.carAddress = bluetoothAddressText(QString::fromStdString(bt.car_address()));
+            QStringList methods;
+            for (int m : bt.supported_pairing_methods()) {
+                info.pairingMethods.append(m);
+                methods << QString::number(m);
+            }
+            log(tr("head unit Bluetooth: car %1, pairing methods %2")
+                    .arg(info.carAddress.isEmpty() ? tr("of unknown address") : info.carAddress,
+                         methods.isEmpty() ? tr("(none listed)") : methods.join(QLatin1Char(' '))));
+            m_channels.insert(ch, info);
+            m_bluetoothChannel = ch;
         }
     }
 
@@ -774,7 +793,84 @@ void Session::onChannel(ChannelInfo &ch, quint8 channel, const Message &msg)
         else
             noteUnhandled("now-playing", channel, id, body.size());
         break;
+    case Kind::Bluetooth:
+        onBluetooth(ch, channel, msg);
+        break;
     }
+}
+
+// ------------------------------------------------------------------ bluetooth
+
+void Session::sendBluetoothPairingRequest(const ChannelInfo &ch, quint8 channel)
+{
+    QString address = m_config.bluetoothAddress;
+    if (address.trimmed().isEmpty())
+        address = BluetoothPairer::localAddress();
+    // Head units compare the address as text: upper case with colons.
+    address = bluetoothAddressText(address);
+    if (address.isEmpty()) {
+        log(tr("car bluetooth: this phone's Bluetooth address is unknown; not asking the car to pair"));
+        return;
+    }
+    const int method = choosePairingMethod(ch.pairingMethods);
+    BluetoothPairingRequest req;
+    req.set_phone_address(address.toStdString());
+    req.set_pairing_method(method);
+    send(channel, BLUETOOTH_PAIRING_REQUEST, req.SerializeAsString());
+    log(tr("car bluetooth: telling the car this phone is %1 (pairing method %2)").arg(address).arg(method));
+}
+
+void Session::onBluetooth(const ChannelInfo &ch, quint8 channel, const Message &msg)
+{
+    const QByteArray body = msg.body();
+    switch (msg.id()) {
+    case BLUETOOTH_PAIRING_RESPONSE: {
+        BluetoothPairingResponse r;
+        parse(r, body);
+        const bool ok = r.status() == STATUS_SUCCESS;
+        log(tr("car bluetooth: pairing %1%2; the car is %3")
+                .arg(ok ? tr("accepted") : tr("refused (status %1)").arg(r.status()),
+                     r.already_paired() ? tr(" (already paired)") : QString(),
+                     ch.carAddress.isEmpty() ? tr("of unknown address") : ch.carAddress));
+        emit bluetoothPairingResponse(ok, r.already_paired(), ch.carAddress);
+        break;
+    }
+    case BLUETOOTH_AUTHENTICATION_DATA: {
+        // While the car pairs it sends the passkey or PIN it shows; the phone
+        // checks it against its own pairing and answers with the result. Until
+        // then the car's side waits.
+        BluetoothAuthenticationData d;
+        parse(d, body);
+        if (!d.has_auth_data())
+            return;
+        const QString data = QString::fromStdString(d.auth_data());
+        log(tr("car bluetooth: the car shows %1").arg(data));
+        m_btAuthPending = true;
+        emit bluetoothAuthenticationData(data);
+        break;
+    }
+    default:
+        noteUnhandled("bluetooth", channel, msg.id(), body.size());
+        break;
+    }
+}
+
+bool Session::sendBluetoothAuthenticationResult(bool match)
+{
+    if (m_phase != Phase::Running || m_bluetoothChannel < 0 || !m_btAuthPending)
+        return false;
+    const auto it = m_channels.constFind(quint8(m_bluetoothChannel));
+    if (it == m_channels.cend() || !it->open)
+        return false;
+    // Head units before 1.5 don't expect the result.
+    if (m_huMajor < 1 || (m_huMajor == 1 && m_huMinor < 5))
+        return false;
+    m_btAuthPending = false;
+    BluetoothAuthenticationResult r;
+    r.set_status(match ? STATUS_SUCCESS : STATUS_BLUETOOTH_AUTH_DATA_MISMATCH);
+    send(quint8(m_bluetoothChannel), BLUETOOTH_AUTHENTICATION_RESULT, r.SerializeAsString());
+    log(tr("car bluetooth: told the car its passkey %1").arg(match ? tr("matched") : tr("did not match")));
+    return true;
 }
 
 // The head unit's in-AA call UI sends an answer/reject tap here. CALL(7) answers
@@ -983,6 +1079,9 @@ void Session::onChannelOpened(ChannelInfo &ch, quint8 channel)
         log(tr("media playback status channel ready (now playing on the car's screens)"));
         sendMediaMetadata();
         sendMediaStatus();
+        break;
+    case Kind::Bluetooth:
+        sendBluetoothPairingRequest(ch, channel);
         break;
     }
 }

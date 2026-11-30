@@ -31,6 +31,7 @@ specific to each platform.
 | Instrument-cluster turn-by-turn (modern + legacy messages, lanes, EV forecast) | ✅ |
 | Phone status (in-AA call screen, answer / reject) | ✅ |
 | Media playback status (now playing on the car's own screens) | ✅ |
+| Bluetooth pairing request + BlueZ pairing agent (`BluetoothPairer`) | 🟡 awaiting a car test |
 | USB: AOA start detection + FunctionFS accessory gadget (root helper) | ✅ |
 | Wireless: WPP over BlueZ RFCOMM, WiFi join + routing via connman (root helper) | ✅ |
 | Guidance / system audio, H.265, multi-touch, WPP-over-TCP reconnect | ❌ planned |
@@ -46,7 +47,8 @@ include/carfish/        public headers (namespace carfish)
   wirelesssetup.h       wireless bootstrap (WPP) -> host:port for TcpTransport
   usbgadgetclient.h     asks the root helper for a USB accessory gadget
   framer.h, cryptor.h   AAP frames and TLS (also usable on their own)
-  bluetooth.h           header-only Android Auto UUID / car-class helpers
+  bluetooth.h           header-only Android Auto UUID / car-class / pairing helpers
+  bluetoothpairer.h     answers the car's Bluetooth pairing request through BlueZ
   credentials.h         checks the user's TLS certificate + key
   system/               root side: usbgadget.h (configfs/FunctionFS), wifihelper.h (connman)
 proto/                  aap.proto, wireless.proto (protobuf-lite)

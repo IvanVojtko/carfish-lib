@@ -31,6 +31,13 @@ serial, channel type, device info).
 16128 bytes, no 512-multiple transfers without a terminating short packet) and,
 at protocol 1.0, the stock phone's exact service discovery request.
 
+**Mazda Connect** (reported by Autosail): keeps its own screen, never granting
+video focus, until the phone has sent its Bluetooth address in a pairing
+request; a unit that has lost the phone's key shows "couldn't pair device" and
+pairs again only when the phone confirms the passkey over AAP
+(AUTHENTICATION_RESULT). Pairing completes the bring-up. 🟡 Not yet tested with
+carfish-lib.
+
 **Older head units in general (< 1.6)**: legacy cluster messages only
 (TURN_EVENT / DISTANCE_EVENT), and the stock-phone service discovery request.
 

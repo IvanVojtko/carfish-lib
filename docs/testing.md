@@ -10,6 +10,12 @@ cmake -S . -B build && cmake --build build -j && ctest --test-dir build --output
 trips, fragmentation with the 16128-byte limit, the plaintext `total_len`,
 per-fragment encryption overhead, no 512-multiple frames, control messages kept
 whole, interleaved channels, byte-by-byte feeding and fatal decryption errors.
+`tests/test_bluetooth.cpp` covers the pairing helpers (address and passkey
+text, method choice, next step). `tests/test_session_bluetooth.cpp` runs a
+`Session` against `tests/scriptedheadunit.h`, a scripted head unit over an
+in-memory transport (TLS with a throwaway `openssl req` certificate; skipped
+without `openssl`), for the Bluetooth channel's message flow. Reuse it for other
+session tests.
 
 ## Head-unit simulators
 
@@ -21,7 +27,8 @@ self-signed certificate.
 exchange (protocol 1.1, so the older-head-unit path), TLS, discovery of a video
 sink, touch, sensors and a microphone, records the H.264 stream, taps the
 centre of the screen, switches night mode on, presses media / voice keys and
-streams a sine wave while the microphone is open.
+streams a sine wave while the microphone is open. `--bluetooth CAR_ADDRESS`
+adds a Bluetooth service and answers the phone's pairing request.
 
 ```sh
 # phone side listening on 5277, e.g. the minimal example:

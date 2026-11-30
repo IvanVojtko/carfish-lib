@@ -10,6 +10,9 @@ BLE or NFC. Implementation: `WirelessSetup`, `BluezProfile`, `WifiJoiner`
 
 * The phone is **paired** with the head unit, and **HFP or A2DP is
   connected** — Android refuses to start WPP otherwise ("HU is not present").
+  Pair once in the car's Bluetooth menu, or let a first wired session do it:
+  the car asks for pairing on its AAP Bluetooth channel and `BluetoothPairer`
+  answers through BlueZ ([aap-services.md](aap-services.md#bluetooth-field-6)).
 * The head unit advertises service UUID `4de17a00-52cb-11e6-bdf4-0800200c9a66`
   over SDP (some advertise the byte-reversed `669a0c20-0008-f4bd-e611-cb52007ae14d`).
   Not every car with wired Android Auto supports wireless: the service
