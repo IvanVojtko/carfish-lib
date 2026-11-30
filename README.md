@@ -47,7 +47,8 @@ include/carfish/        public headers (namespace carfish)
   usbgadgetclient.h     asks the root helper for a USB accessory gadget
   framer.h, cryptor.h   AAP frames and TLS (also usable on their own)
   bluetooth.h           header-only Android Auto UUID / car-class helpers
-  credentials.h         checks the user's TLS certificate + key
+  credentials.h         checks, generates and imports the phone's TLS certificate + key
+  identitystore.h       generated + imported identities, fallback after a refusal
   system/               root side: usbgadget.h (configfs/FunctionFS), wifihelper.h (connman)
 proto/                  aap.proto, wireless.proto (protobuf-lite)
 src/                    implementation
@@ -123,7 +124,11 @@ Certified head units only accept a phone whose TLS certificate chains to
 Google's "Google Automotive Link" root. **This project never ships, extracts or
 embeds Google key material**; the application loads a certificate and key the
 user supplies. Open head units (OpenAuto / aasdk, Crankshaft, the simulators in
-`tools/`) accept a self-signed certificate. See [docs/security.md](docs/security.md).
+`tools/`) accept a self-signed certificate, which `carfish::generateSelfSigned()`
+makes. `carfish::importCredentials()` takes a user's PKCS#12 or (encrypted) PEM
+pair, and `carfish::IdentityStore` keeps both and switches to the other one when
+a head unit refuses a certificate (`Session::certificateRefused()`). See
+[docs/security.md](docs/security.md).
 
 ## Contributing
 

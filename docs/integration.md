@@ -99,12 +99,28 @@ Check the credentials first with `carfish::inspectCredentials()`: its
 `summary()` explains in one line what is wrong (missing, unparsable, key does
 not match, expired, not Google-rooted) instead of a raw TLS error later.
 
+Without a certificate from the user, let `carfish::IdentityStore` make and
+manage one (see [security.md](security.md#falling-back-between-identities)):
+
+```cpp
+auto *ids = new carfish::IdentityStore(
+    QStandardPaths::writableLocation(QStandardPaths::AppDataLocation), this);
+ids->load("My phone");                       // generates dir/identity/ on first use
+// ids->import(p12Path, QString(), password); // a pair the user's head unit accepts
+cfg.certPath = ids->currentCertPath();
+cfg.keyPath = ids->currentKeyPath();
+// after creating the session:
+connect(session, &carfish::Session::certificateRefused, ids, &carfish::IdentityStore::refused);
+// and once session->reachedCar(): ids->worked();
+```
+
 ## 5. React to the car
 
 | Signal | Meaning | Typical handling |
 |---|---|---|
 | `stateChanged(text)`, `logMessage(line)` | progress | status line, durable log |
 | `finished(reason)` | the session is over | `deleteLater()`; reconnect if `reachedCar()` |
+| `certificateRefused()` | the head unit refused the phone certificate (just before `finished`) | `IdentityStore::refused()`, reconnect with the other identity |
 | `touch(action, pos)` | touch in video-frame pixels (already mapped, inside `contentRect`) | inject into the projected UI |
 | `nightMode(bool)` | the car's light sensor | switch the UI theme |
 | `drivingStatus(int)` | driving restrictions bitmask, 0 = none | limit UI while moving |

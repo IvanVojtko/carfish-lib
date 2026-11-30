@@ -42,7 +42,7 @@ The session logs enough to tell most failures apart:
 |---|---|
 | `transport connected, waiting for head unit's first AAP message` and nothing else | USB: no accessory interface / gadget problem. Wireless: the car never started its AAP server — look at the WPP part. |
 | `TLS established`, `ctrl tx service discovery request`, then silence or a new `VERSION_REQUEST` | the car does not like the service discovery request (size, fragmentation, identity) |
-| `head unit rejected authentication` | the certificate is not accepted (certified head unit, see [security.md](security.md)) |
+| `head unit rejected authentication`, `the head unit refused the phone certificate` | the certificate is not accepted (certified head unit, see [security.md](security.md#falling-back-between-identities)) |
 | `session failed: … last messages: …` | the last messages each way before the drop |
 | `stats: … video N sent/M acked (W/X waiting)` with M stuck | the car stopped acknowledging video |
 | `head unit services: …` | what the car offers (cluster, phone status, sensors, wireless) |

@@ -11,11 +11,18 @@ trips, fragmentation with the 16128-byte limit, the plaintext `total_len`,
 per-fragment encryption overhead, no 512-multiple frames, control messages kept
 whole, interleaved channels, byte-by-byte feeding and fatal decryption errors.
 
+`tests/test_credentials.cpp` covers phone identities: a generated certificate
+passes `inspectCredentials()` (v3, RSA-2048, 30 years, key `0600`), PKCS#12 and
+encrypted-PEM imports round trip (and fail with a wrong password or a
+mismatched key), and `IdentityStore` falls back between the imported and the
+generated identity and remembers the one that worked.
+
 ## Head-unit simulators
 
 Both need Python 3 with `protobuf` and `protoc` (the `.proto` files are
 compiled on the fly); TLS uses Python's `ssl`. Give the phone side a throwaway
-self-signed certificate.
+self-signed certificate, or none: the minimal example then generates one in
+its data directory (`~/.local/share/carfish-minimal-phone/identity/`).
 
 **`tools/fake_hu.py`** — a scripted head unit over TCP. It runs the version
 exchange (protocol 1.1, so the older-head-unit path), TLS, discovery of a video
@@ -25,7 +32,7 @@ streams a sine wave while the microphone is open.
 
 ```sh
 # phone side listening on 5277, e.g. the minimal example:
-build/examples/minimal-phone/carfish-minimal-phone cert.pem key.pem &
+build/examples/minimal-phone/carfish-minimal-phone &       # or: ... cert.pem key.pem
 python3 tools/fake_hu.py --host 127.0.0.1 --port 5277 --frames 120 --res 800x480
 ffplay stream.h264
 ```

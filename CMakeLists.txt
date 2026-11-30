@@ -68,6 +68,7 @@ set(CARFISHLIB_PUBLIC_HEADERS
     include/carfish/credentials.h
     include/carfish/cryptor.h
     include/carfish/framer.h
+    include/carfish/identitystore.h
     include/carfish/navigation.h
     include/carfish/session.h
     include/carfish/streams.h
@@ -87,6 +88,7 @@ add_library(carfishlib ${CARFISHLIB_TYPE}
     src/transport/usbffstransport.cpp
     src/transport/usbgadgetclient.cpp
     src/util/credentials.cpp
+    src/util/identitystore.cpp
     src/wireless/bluezprofile.cpp
     src/wireless/wifijoiner.cpp
     src/wireless/wirelesssetup.cpp
