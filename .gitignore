@@ -1,0 +1,112 @@
+# ======================================================================
+# SENSITIVE / LEGAL — never commit these
+# ======================================================================
+# TLS certificates and private keys. The library never bundles key material;
+# applications load the user's own files at runtime.
+*.pem
+*.key
+*.crt
+*.cer
+*.der
+*.csr
+*.p12
+*.pfx
+*.jks
+*.keystore
+phone-cert*
+phone-key*
+cert/
+certs/
+secrets/
+*.secret
+*secret*
+*token*.txt
+.env
+.env.*
+
+# Reverse-engineering workspaces and Google binaries: copyrighted, must not
+# be redistributed. Describe findings in docs/ in your own words instead.
+*.apk
+*.apkm
+*.xapk
+*.aab
+*.dex
+com.google.android.*
+jadx-out/
+decompiled/
+qwen/
+reference/
+vendor-dumps/
+
+# Logs and captures from phones and cars: they contain GPS positions,
+# Bluetooth addresses, WiFi names, phone numbers, voice. Scrub before sharing
+# them in an issue; never commit them.
+*.log
+*.log.[0-9]
+*.h264
+*.h265
+*.wav
+*.pcap
+*.pcapng
+*.btsnoop
+*.hcidump
+stream.*
+# core dumps (not source directories named core/)
+/core
+core.[0-9]*
+*.core
+
+# ======================================================================
+# BUILD OUTPUT
+# ======================================================================
+/build/
+build-*/
+*-build/
+/_build/
+/out/
+/install/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+Testing/
+install_manifest.txt
+compile_commands.json
+*_autogen/
+moc_*.cpp
+*.moc
+proto-gen/
+*.pb.cc
+*.pb.h
+*_pb2.py
+*.o
+*.a
+*.so
+*.so.*
+RPMS/
+SRPMS/
+*.rpm
+.sfdk/
+
+# Python (tools/)
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# ======================================================================
+# EDITOR / OS
+# ======================================================================
+CMakeLists.txt.user*
+*.user
+.idea/
+.vscode/
+.qtc_clangd/
+.clangd/
+.cache/
+tags
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~

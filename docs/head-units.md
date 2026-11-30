@@ -1,0 +1,50 @@
+# Head-unit notes
+
+What specific head units need, learned from field logs. If your car is not
+here, or behaves differently, please open a **head-unit report** issue
+([CONTRIBUTING.md](../CONTRIBUTING.md)) — this table is the most useful thing
+the project can grow together.
+
+Status: ✅ confirmed working · 🟡 partly / fix awaiting a car test · ❌ not working
+
+| Car / head unit | AAP | Link | Status | Notes |
+|---|---|---|---|---|
+| Ford Mustang Mach-E, SYNC 4.0 | 1.6 | wireless (WPP 1.6) | ✅ | 1920×1080@60 with an 878 px width margin (visible 1042×1080), 1280×720 and 800×480 also offered. Declares a 1200×1244 touch panel but reports visible-area pixels (touch rule in [aap-services.md](aap-services.md#input-car--phone)). Needed the Gearhead-style WifiVersionResponse. Cluster kept the last turn after STATUS(INACTIVE) → clear sequence (🟡 awaiting test). |
+| Hyundai i30N (Mobis) | 1.0 | USB | ✅ | Needs the older-head-unit handshake (icons, `"Android"`, manufacturer + model, CertificateRequest). One AAP frame per USB transfer, ≤ 16128 bytes — otherwise drops after 1–3 min. Sent no AOA START while an empty mass-storage function was visible. |
+| Hyundai i30N via an AAWireless dongle | 1.0 | wireless (dongle) | ✅ | Same application-level requirements as wired. |
+| Skoda (protocol 1.4) | 1.4 | USB | 🟡 | Ignored a 17 KB service discovery request split into two fragments, pinged, then dropped the link. Control messages are now always one frame (icons re-encoded smaller). |
+| Peugeot 508, NAC Wave 4 (2019) | – | USB | 🟡 | Advertises no Android Auto UUID over Bluetooth: wired only. First USB session worked; reconnects hung in a blocking UDC unbind → timed UDC writes. |
+| OpenAuto / aasdk / Crankshaft | – | USB, TCP, WPP | – | Accept a self-signed phone certificate. OpenAuto-based WPP reads one message per socket read: space WPP messages (≥ 120 ms). |
+
+## Behaviour families
+
+**Google receiver-library head units** (many OEM wireless units): ignore every
+phone WPP message except pings until the WifiVersionResponse carries the phone's
+instance id; stop talking after the version exchange unless the phone pings
+every second; tear down projection if the phone closes RFCOMM.
+
+**Strict OEM WPP** (reported for Toyota units by F-Auto): withhold
+WifiStartRequest until the version response is "satisfactory" (echoed version,
+serial, channel type, device info).
+
+**Mobis (Hyundai / Kia)**: exact USB framing (one frame per transfer, maximum
+16128 bytes, no 512-multiple transfers without a terminating short packet) and,
+at protocol 1.0, the stock phone's exact service discovery request.
+
+**Older head units in general (< 1.6)**: legacy cluster messages only
+(TURN_EVENT / DISTANCE_EVENT), and the stock-phone service discovery request.
+
+## Reading a log
+
+The session logs enough to tell most failures apart:
+
+| Log shows | Usually means |
+|---|---|
+| `transport connected, waiting for head unit's first AAP message` and nothing else | USB: no accessory interface / gadget problem. Wireless: the car never started its AAP server — look at the WPP part. |
+| `TLS established`, `ctrl tx service discovery request`, then silence or a new `VERSION_REQUEST` | the car does not like the service discovery request (size, fragmentation, identity) |
+| `head unit rejected authentication` | the certificate is not accepted (certified head unit, see [security.md](security.md)) |
+| `session failed: … last messages: …` | the last messages each way before the drop |
+| `stats: … video N sent/M acked (W/X waiting)` with M stuck | the car stopped acknowledging video |
+| `head unit services: …` | what the car offers (cluster, phone status, sensors, wireless) |
+| `head unit sensors: … fuel types …` | whether battery / range estimates are possible |
+| `WPP rx …` / `head unit sent no WifiStartRequest in 5 s; prompting` | where the wireless bootstrap stalls |

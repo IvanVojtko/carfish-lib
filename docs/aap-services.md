@@ -1,0 +1,219 @@
+# AAP services
+
+Per-channel behaviour of every service the library implements. Message ids are
+the `u16` at the start of each payload; the same numbers mean different things
+on different channel types.
+
+## Media sinks: video and audio (phone → car)
+
+| id | name | dir | body |
+|---|---|---|---|
+| 0x0000 | DATA | ph→HU (sinks), HU→ph (mic) | `[u64 timestamp_us][payload]` |
+| 0x0001 | CODEC_CONFIG | ph→HU | SPS+PPS (H.264), AudioSpecificConfig (AAC) |
+| 0x8000 | SETUP | ph→HU | `{1 codec}` |
+| 0x8001 | START | ph→HU | `{1 session_id, 2 config index, 3 mode, 4 options}` |
+| 0x8002 | STOP | ph→HU | `{}` |
+| 0x8003 | CONFIG | HU→ph | `{1 status, 2 max_unacked, 3 config indices[] (preference order)}` |
+| 0x8004 | ACK | HU→ph (ph→HU for mic) | `{1 session_id, 2 count}` |
+| 0x8005 / 0x8006 | MICROPHONE_REQUEST / RESPONSE | | `{1 open, 2 anc, 3 ec, 4 max_unacked}` / `{1 status, 2 session}` |
+| 0x8007 | VIDEO_FOCUS_REQUEST | ph→HU | `{2 mode, 3 reason}` |
+| 0x8008 | VIDEO_FOCUS_NOTIFICATION | HU→ph | `{1 mode, 2 unsolicited}` |
+
+Codecs: 1 PCM, 2 AAC_LC, 3 H264_BP, 4 AAC_LC_ADTS, 5 VP9, 6 AV1, 7 H265. The
+library uses H264_BP for video and PCM for audio.
+
+### Video
+
+```
+ph ── CHANNEL_OPEN ─► HU ─► OK
+ph ── SETUP{codec=H264_BP} ─────────────────► HU
+ph ◄──────── CONFIG{status, max_unacked, [preferred indices]} ─── HU
+ph ── VIDEO_FOCUS_REQUEST{mode=PROJECTED} ──► HU
+ph ◄──────── VIDEO_FOCUS_NOTIFICATION{mode=PROJECTED} ─────────── HU
+ph ── START{session_id, config_index} ──────► HU      → VideoStream::start()
+ph ── CODEC_CONFIG [SPS+PPS, Annex-B] ──────► HU
+ph ── DATA [ts][access unit] … ─────────────► HU
+ph ◄──────── ACK{session_id, n} ──────────────────────────────── HU
+```
+
+* **Configuration**: the first index in CONFIG that the encoder can do; H.264
+  is limited to 1920 px on both axes (larger needs H.265). The session caps the
+  frame rate at 30.
+* **Bitrate** (the stock phone's heuristic): `max(visible_pixels × 2.75 + 1.5 Mbit/s, 2 Mbit/s)`,
+  doubled at 60 fps. Passed as `VideoFormat::bitrateKbps`.
+* **Timestamps**: a monotonic clock in µs.
+* **Flow control** (HU < 6.0): at most `max_unacked` frames in flight; each ACK
+  returns `count`. When the window is full the frame is dropped, the session
+  asks the encoder for an IDR and skips frames until it arrives (the stock
+  phone waits up to 300 ms, then drops). HU ≥ 6.0 is ackless.
+* **Focus modes**: 1 PROJECTED, 2 NATIVE (the car shows its own UI — stop
+  encoding), 3 NATIVE_TRANSIENT, 4 PROJECTED_NO_INPUT_FOCUS.
+
+### Media audio
+
+Audio sinks carry `audio_type` 1 GUIDANCE, 2 SYSTEM, 3 MEDIA (4 TELEPHONY
+exists in the enum, but never advertise or expect it: call audio stays on
+Bluetooth HFP). The library opens MEDIA (48 kHz stereo S16LE) when the
+application supplies an `AudioStream`:
+
+1. channel open → SETUP{PCM} → CONFIG;
+2. AUDIO_FOCUS_REQUEST{GAIN} on the control channel;
+3. on GAIN / GAIN_MEDIA_ONLY: START, `AudioStream::start()`, DATA chunks
+   (2048 frames = 8192 bytes ≈ 42.7 ms at 48 kHz stereo);
+4. on loss: `AudioStream::stop()`, STOP.
+
+ACK windowing applies below HU 5.0. Guidance and system audio (16 kHz mono)
+are not implemented yet.
+
+### Microphone (MediaSource, car → phone)
+
+Opened on demand — the library toggles it with the voice button (keycodes 231
+VOICE_ASSIST and 84 SEARCH):
+
+1. phone: MICROPHONE_REQUEST `{open=true, anc=false, ec=false, max_unacked=2}` (no SETUP);
+2. HU: MICROPHONE_RESPONSE `{status, session}` → `microphoneStarted(rate, channels)`;
+3. HU: DATA `[ts][PCM]`, typically 16 kHz mono → `microphoneData()`; the phone ACKs each `{session, 1}`;
+4. phone: MICROPHONE_REQUEST `{open=false}` → `microphoneStopped()`.
+
+## Input (car → phone)
+
+| id | name | dir |
+|---|---|---|
+| 0x8001 | INPUT_REPORT | HU→ph |
+| 0x8002 | KEY_BINDING_REQUEST `{1 keycodes}` | ph→HU |
+| 0x8003 | KEY_BINDING_RESPONSE `{1 status}` | HU→ph |
+
+`InputReport {1 timestamp, 3 touch, 4 keys, 5 absolute, 6 relative, 7 touchpad}`.
+
+**Key binding.** The head unit forwards only keys the phone binds. Bind
+**exactly** the keycodes it advertises in `InputSourceService.keycodes_supported`:
+some head units reject a request containing an unsupported code and then
+forward nothing (status −18 KEYCODE_NOT_BOUND, −20 INVALID_INPUT). Only if
+nothing is advertised does the library bind a known default set.
+
+**Keys** `{1 keycode (Android KEYCODE_*), 2 down, 3 metastate, 4 longpress}` —
+mapped on press:
+
+| keycode | signal |
+|---|---|
+| 85 / 79 PLAY_PAUSE / HEADSETHOOK, 126 PLAY, 127 PAUSE, 86 STOP, 87 NEXT, 88 PREVIOUS, 90 FAST_FORWARD, 89 REWIND | `mediaKey("play-pause" / "play" / "pause" / "stop" / "next" / "prev" / "ff" / "rew")`, `-long` appended for long presses |
+| 4 BACK, 3 HOME, 82 MENU, 19–22 DPAD, 23 DPAD_CENTER | `navKey("back" / "home" / "menu" / "up" / "down" / "left" / "right" / "select")` |
+| 5 CALL, 6 ENDCALL | `phoneAnswer()`, `phoneReject()` |
+| 231 VOICE_ASSIST, 84 SEARCH | microphone toggle, `voiceRequested(bool)` |
+| 65536 rotary | `navKey("rotary")` |
+
+**Relative events (field 6)** — rotary knobs, scroll wheels and some
+steering-wheel track buttons arrive here, not as keys (a field-tested car's
+"next track" button did, and was dead until field 6 was parsed). The library maps each event to one track skip:
+`delta > 0` → `mediaKey("next")`, `< 0` → `"prev"`.
+
+**Touch** `{1 pointers[{1 x, 2 y, 3 id}], 2 action_index, 3 action}`; actions
+0 DOWN, 1 UP, 2 MOVE (5/6 pointer down/up, multi-touch is not mapped yet).
+The car reports coordinates in some source resolution that covers the
+**visible** area (frame minus margins). The rule, ported from F-Auto's
+`TouchMapper`, per axis:
+
+* no declared touch panel → the visible area;
+* a declared panel larger than the visible area on **both** axes and with the
+  same aspect ratio (±1 %) → the car really reports visible-area pixels, map
+  1:1 (Ford SYNC 4: declares 1200×1244, visible area 1042×1080 — scaling by the
+  panel lands every tap short of the far edge);
+* otherwise the declared panel, scaled onto the visible area;
+* if a coordinate ever exceeds the declared panel, that axis switches to the
+  visible area for the rest of the session.
+
+`position = raw × visible / source + margin`, clamped to the visible area, and
+emitted as `touch(action, pos)` in video-frame pixels.
+
+## Sensors (car → phone)
+
+| id | name |
+|---|---|
+| 0x8001 | REQUEST `{1 type, 2 min period}` (ph→HU) |
+| 0x8002 | RESPONSE `{1 status}` |
+| 0x8003 | BATCH (field number = sensor type) |
+| 0x8004 | ERROR |
+
+Types: 1 location, 2 compass, 3 speed, 4 rpm, 5 odometer, 6 **fuel**,
+7 parking brake, 8 gear, 10 **night mode**, 13 **driving status**, 19 accel,
+20 gyro, 21 GPS satellites. The library requests driving status and night mode,
+and fuel when the car advertises it.
+
+**Fuel / EV.** `FuelData {fuel_level %, range km, low_fuel_warning}`. The car is
+treated as electric only when `supported_fuel_types` lists ELECTRIC (10) and no
+burnable fuel (1–9, 11): a plug-in hybrid lists both and would otherwise get
+"arriving with 0 %" warnings. AAP carries **no** battery capacity or
+consumption; the car's own range embeds its consumption model. Many head units
+keep vehicle sensors to themselves; the "head unit sensors: …" log line shows
+what a car offers.
+
+## Instrument cluster navigation (NavigationStatusService, field 8)
+
+Turn-by-turn on the car's own cluster, drawn by the car from these messages
+alone (cluster video is a separate, optional second video sink).
+
+**Advertisement**: `minimum_interval_ms` (1, a rate floor the phone must
+honour), `type` (2: 1 IMAGE, 2 ENUM), `image_options` (3: height, width, colour
+depth) for IMAGE clusters.
+
+| id | name | dir |
+|---|---|---|
+| 0x8001 / 0x8002 | START / STOP (the cluster wants / releases guidance) | HU→ph |
+| 0x8003 | STATUS `{1 status}`: 0 UNAVAILABLE, 1 ACTIVE, 2 INACTIVE, 3 REROUTING | ph→HU |
+| 0x8004 | TURN_EVENT (legacy) `{1 road, 2 turn_side, 3 event, 4 image PNG, 5 turn_number, 6 turn_angle}` | ph→HU |
+| 0x8005 | DISTANCE_EVENT (legacy) `{1 meters, 2 time_to_turn_s, 3 display_distance_e3, 4 display unit}` | ph→HU |
+| 0x8006 | STATE `{1 steps[] (≤ 3), 2 destinations[]}` | ph→HU |
+| 0x8007 | CURRENT_POSITION `{1 step_distance, 2 destination_distances[], 3 current_road}` | ph→HU |
+| 0x8008 | ENERGY_FORECAST `{1 bytes: VehicleEnergyForecast}` | ph→HU |
+
+`NavigationStep {1 maneuver{1 type, 2 roundabout_exit_number, 3 angle}, 2 road{1 name},
+3 lanes[{1 lane_directions[{1 shape, 2 is_highlighted}]}], 4 cue{1 alternate_text[]}}`.
+Maneuver types are the Car App Library's `Maneuver.TYPE_*` (see `navigation.h`).
+`NavigationDistance {1 meters, 2 display_value, 3 display_units}` with units
+1 METERS, 2 KILOMETERS, 3 KILOMETERS_P1 (one decimal), 4 MILES, 5 MILES_P1,
+6 FEET, 7 YARDS.
+
+Rules the library follows (from the decompiled Gearhead relay and car tests):
+
+* HU ≥ 1.6 gets **only** STATE + CURRENT_POSITION; HU < 1.6 **only** the legacy
+  TURN + DISTANCE pair. Sending both confused clusters (stale turns).
+* REROUTING only to HU ≥ 1.6; the next guidance update switches back to ACTIVE.
+* Send when guidance exists even without START (some head units never send
+  it); respect `minimum_interval_ms` but never drop the newest update (it is
+  sent when the window ends).
+* **Ending guidance**: STATUS(INACTIVE) alone left the last turn on a Ford SYNC
+  4 cluster. The library first overwrites it with an empty STATE and an empty
+  CURRENT_POSITION, then sends INACTIVE.
+* IMAGE clusters get a white-on-transparent arrow PNG in the legacy TURN_EVENT.
+* **EV forecast** (HU ≥ 5.1, electric cars): `VehicleEnergyForecast {1 energy_at_next_stop,
+  2 distance_to_empty}`, each `EnergyAtDistance {1 distance_meters, 2 arrival_battery_energy_wh,
+  3 time_to_arrival_seconds}`. The energy is in Wh, so it needs the pack
+  capacity the user enters (`setBatteryCapacityKwh()`):
+  `arrival = capacity × SoC × (range − distance) / range`.
+
+## Phone status (field 10)
+
+The in-Android-Auto call screen, so the car does not switch to its native phone
+UI. **Call audio always stays on Bluetooth HFP**; AAP never carries call voice.
+
+| id | name | dir |
+|---|---|---|
+| 0x8001 | PHONE_STATUS `{1 calls[{1 state, 2 duration_s, 3 number, 4 caller_id, 5 number_type, 6 thumbnail}], 2 signal_strength}` | ph→HU |
+| 0x8002 | PHONE_STATUS_INPUT `{1 {action}, 2 number, 3 caller_id}` | HU→ph |
+
+Call states: 1 IN_CALL, 2 ON_HOLD, 3 INACTIVE, 4 INCOMING, 5 CONFERENCED,
+6 MUTED; an empty list clears the call UI. Input actions: 7 CALL → answer,
+6 BACK → reject. Some head units send KEYCODE_CALL / ENDCALL on the input
+channel instead.
+
+## Media playback status (field 9)
+
+Now playing on the car's own screens (cluster, native media display).
+
+| id | name | dir |
+|---|---|---|
+| 0x8001 | STATUS `{1 state (1 STOPPED, 2 PLAYING, 3 PAUSED), 2 media_source, 3 playback_seconds, 4 shuffle, 5 repeat, 6 repeat_one}` | ph→HU |
+| 0x8002 | INPUT `{1 action}`: 3 LEFT → prev, 4 RIGHT → next, 5 ENTER → play-pause | HU→ph |
+| 0x8003 | METADATA `{1 song, 2 artist, 3 album, 4 album_art, 5 playlist, 6 duration_seconds, 7 rating}` | ph→HU |
+
+Album art must be a PNG of at most 256×256 (Gearhead rejects anything else).

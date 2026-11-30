@@ -1,0 +1,130 @@
+# Root helper and its D-Bus API
+
+USB and wireless both need root for one step each: rebuilding the USB gadget,
+and joining a WiFi network / changing routes through connman. On Sailfish OS
+the app runs as the unprivileged device user, so those steps live in a small
+system service built from `carfish::system`, and the app talks to it with
+`UsbGadgetClient` and `WifiJoiner` (used inside `WirelessSetup`).
+
+Several applications can share one installed helper: the clients take the bus
+name as a constructor argument (default `org.carfish.Helper`).
+
+## Interfaces
+
+Bus: **system**. Service name: `org.carfish.Helper` (the helper's choice; pass
+the same name to the clients).
+
+### `org.carfish.Helper1` at `/org/carfish/Helper` — WiFi (`WifiHelper`)
+
+| Member | Kind | Description |
+|---|---|---|
+| `Join(s ssid, s passphrase, s bssid)` | method | Start joining the head unit's access point; returns at once. Then: no default route over the car WiFi, cellular pinned as default. |
+| `Release()` | method | Leave the car WiFi and restore routing (cellular first, then disconnect, then DHCP config back). |
+| `Joined(s localAddress)` | signal | On the access point, with the phone's address. |
+| `Failed(s reason)` | signal | Join failed (after retries). |
+| `Log(s line)` | signal | Progress for the app's log. |
+
+Routing is also reverted automatically when the car WiFi drops.
+
+### `org.carfish.Usb1` at `/org/carfish/Usb` — USB gadget (`UsbGadget`)
+
+| Member | Kind | Description |
+|---|---|---|
+| `Start()` | method | Stop usb-moded, prepare the gadget, wait for the car's AOA START, build the FunctionFS accessory gadget. |
+| `Stop()` | method | Tear down and restore the normal gadget / usb-moded. |
+| `StartRequested(s model, s serial)` | signal | The car sent AOA START. |
+| `Ready(s ffsDir)` | signal | Gadget bound; open `ffsDir` with `UsbFfsTransport`. |
+| `Failed(s reason)` | signal | This attempt failed. |
+| `CablePlugged()` | signal | A USB host (car or computer, not a charger) was plugged in while idle. |
+| `CableUnplugged()` | signal | The cable is gone (bus "not attached" for 3 s, outside our own switching). |
+| `Log(s line)` | signal | Progress; also written to the journal. |
+
+## A helper in 30 lines
+
+```cpp
+#include <carfish/system/usbgadget.h>
+#include <carfish/system/wifihelper.h>
+#include <QCoreApplication>
+#include <QDBusConnection>
+
+int main(int argc, char *argv[])
+{
+    QCoreApplication app(argc, argv);
+
+    carfish::WifiHelper wifi;
+    new carfish::WifiHelperAdaptor(&wifi);     // org.carfish.Helper1
+    carfish::UsbGadget usb;
+    usb.setDeviceUser(QStringLiteral("defaultuser"));   // who may open the FunctionFS endpoints
+    new carfish::UsbGadgetAdaptor(&usb);       // org.carfish.Usb1
+
+    QDBusConnection bus = QDBusConnection::systemBus();
+    if (!bus.registerObject(QStringLiteral("/org/carfish/Helper"), &wifi)
+            || !bus.registerObject(QStringLiteral("/org/carfish/Usb"), &usb)
+            || !bus.registerService(QStringLiteral("org.carfish.Helper")))
+        return 1;
+    return app.exec();
+}
+```
+
+Link it with `carfish::system` (Qt Core + DBus only). Carfish's helper
+(`app/helper/helpermain.cpp`) adds its own contacts interface next to these.
+
+## Installing on Sailfish OS
+
+Carfish's packaging (`app/config/`, `app/rpm/carfish.spec`) is a working
+example. You need:
+
+**D-Bus policy** — `/usr/share/dbus-1/system.d/<name>.conf`:
+
+```xml
+<busconfig>
+    <policy user="root">
+        <allow own="org.carfish.Helper"/>
+        <allow send_destination="net.connman"/>
+    </policy>
+    <policy context="default">
+        <allow send_destination="org.carfish.Helper"/>
+        <allow receive_sender="org.carfish.Helper"/>
+    </policy>
+</busconfig>
+```
+
+**systemd unit** — `/usr/lib/systemd/system/<name>.service` (systemd reads
+`/usr/lib`):
+
+```ini
+[Unit]
+After=connman.service dbus.service
+Wants=connman.service
+
+[Service]
+Type=dbus
+BusName=org.carfish.Helper
+ExecStart=/usr/bin/my-helper
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+```
+
+**D-Bus activation** (optional) — `/usr/share/dbus-1/system-services/org.carfish.Helper.service`
+with `Name=`, `Exec=`, `User=root`, `SystemdService=`.
+
+In `%post`: `dbus-send --system --dest=org.freedesktop.DBus / org.freedesktop.DBus.ReloadConfig`,
+`systemctl daemon-reload`, `systemctl enable --now <name>.service`.
+
+No udev rule is needed for the FunctionFS design: the helper opens
+`/dev/usb_accessory` as root and hands the endpoints to the device user.
+(Carfish still installs one from an earlier design; note that on Sailfish
+devices udev reads `/lib/udev/rules.d`, not `/usr/lib/udev/rules.d`.)
+
+## Why not do this in the app?
+
+* connman only lets root or the `privileged` group connect services, and the
+  Sailfish device user is in neither by default.
+* configfs, usb-moded and the UDC are root-only.
+
+Keeping these in a tiny service with two fixed jobs (and no generic "run
+command") limits what the privilege can be used for. See
+[security.md](security.md) for the open caller-check item.
