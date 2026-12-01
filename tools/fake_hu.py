@@ -3,10 +3,12 @@
 
 Connects to the phone's TCP server mode (port 5277), performs the HU side of
 AAP (version request, TLS client, auth complete, service discovery with an
-800x480 video sink, input and sensors), records the H.264 stream to a file,
-injects a tap and a night-mode change, then says bye.
+800x480 video sink, input, sensors, a microphone and a 16 kHz mono navigation
+voice sink), records the H.264 stream to a file, injects a tap and a
+night-mode change, grants audio focus, then says bye.
 
     python3 fake_hu.py --host 127.0.0.1 --port 5277 --out stream.h264
+    python3 fake_hu.py --sync-focus   # answer the voice's may-duck request with LOSS, as Ford SYNC 4 does
 
 Needs python-protobuf and protoc (aap.proto is compiled on the fly).
 """
@@ -45,7 +47,7 @@ def load_proto():
 
 
 class FakeHeadUnit:
-    def __init__(self, sock, pb, out_path, frames, res=(800, 480)):
+    def __init__(self, sock, pb, out_path, frames, res=(800, 480), sync_focus=False):
         self.sock = sock
         self.pb = pb
         self.out = open(out_path, "wb")
@@ -72,6 +74,10 @@ class FakeHeadUnit:
         self.mic_phase = 0.0
         self.mic_frames = 0
         self.keys_done = set()
+        # navigation voice (guidance sink, service 5) + audio focus
+        self.sync_focus = sync_focus
+        self.voice_session = None
+        self.voice_bytes = 0
 
     # ------------------------------------------------------------ framing
     def send(self, channel, msg_id, body=b"", control=False, encrypt=None):
@@ -175,7 +181,22 @@ class FakeHeadUnit:
         mic.media_source_service.audio_config.sample_rate = self.mic_rate
         mic.media_source_service.audio_config.bits_per_sample = 16
         mic.media_source_service.audio_config.channels = 1
+        voice = r.services.add(id=5)
+        voice.media_sink_service.codec_type = pb.CODEC_PCM
+        voice.media_sink_service.audio_type = pb.AUDIO_GUIDANCE
+        voice.media_sink_service.audio_configs.add(sample_rate=16000, bits_per_sample=16, channels=1)
         return r.SerializeToString()
+
+    def focus_answer(self, request):
+        # GAIN -> GAIN, may-duck -> GAIN_TRANSIENT (Ford SYNC 4: LOSS), RELEASE -> LOSS.
+        pb = self.pb
+        if request == pb.AUDIO_FOCUS_GAIN:
+            return pb.AUDIO_FOCUS_STATE_GAIN
+        if request == pb.AUDIO_FOCUS_GAIN_TRANSIENT_MAY_DUCK:
+            return pb.AUDIO_FOCUS_STATE_LOSS if self.sync_focus else pb.AUDIO_FOCUS_STATE_GAIN_TRANSIENT
+        if request == pb.AUDIO_FOCUS_RELEASE:
+            return pb.AUDIO_FOCUS_STATE_LOSS
+        return pb.AUDIO_FOCUS_STATE_GAIN_TRANSIENT
 
     def touch(self, action, x, y):
         pb = self.pb
@@ -218,6 +239,11 @@ class FakeHeadUnit:
                         self.send(0, 6, self.discovery_response())
                     elif mid == 11:
                         pass
+                    elif mid == 18:
+                        req = pb.AudioFocusRequest.FromString(body)
+                        state = self.focus_answer(req.request)
+                        print(f"HU: AUDIO_FOCUS_REQUEST {req.request} -> state {state}")
+                        self.send(0, 19, pb.AudioFocusNotification(state=state, unsolicited=False).SerializeToString())
                     elif mid == 16:
                         print("HU: BYEBYE_RESPONSE")
                         return
@@ -264,6 +290,20 @@ class FakeHeadUnit:
                         status=0, session_id=self.mic_session).SerializeToString())
                 elif ch == 4 and mid == 0x8004:
                     pass  # phone ACK for mic data
+                elif ch == 5 and mid == 0x8000:
+                    print(f"HU: navigation voice SETUP codec {pb.MediaSetup.FromString(body).type}")
+                    cfg = pb.MediaConfig(status=0, max_unacked=4, configuration_indices=[0])
+                    self.send(5, 0x8003, cfg.SerializeToString())
+                elif ch == 5 and mid == 0x8001:
+                    st = pb.MediaStart.FromString(body)
+                    self.voice_session = st.session_id
+                    self.voice_bytes = 0
+                    print(f"HU: navigation voice START session {st.session_id} config {st.configuration_index}")
+                elif ch == 5 and mid == 0x0000:
+                    self.voice_bytes += len(body) - 8
+                    self.send(5, 0x8004, pb.MediaAck(session_id=self.voice_session or 0, ack=1).SerializeToString())
+                elif ch == 5 and mid == 0x8002:
+                    print(f"HU: navigation voice STOP after {self.voice_bytes / 32.0:.0f} ms of audio")
                 else:
                     print(f"HU: channel {ch} message {mid:#06x} ({len(body)} bytes)")
 
@@ -311,6 +351,8 @@ def main():
     ap.add_argument("--res", default="800x480",
                     help="advertised video resolution, e.g. 800x480 or 720x1280")
     ap.add_argument("--portrait", action="store_true", help="shortcut for --res 720x1280")
+    ap.add_argument("--sync-focus", action="store_true",
+                    help="answer the navigation voice's may-duck focus request with LOSS, as Ford SYNC 4 does")
     args = ap.parse_args()
     res_str = "720x1280" if args.portrait else args.res
     try:
@@ -322,7 +364,7 @@ def main():
                  + ", ".join(f"{w}x{h}" for w, h in RES_ENUM))
     pb = load_proto()
     sock = socket.create_connection((args.host, args.port), timeout=30)
-    hu = FakeHeadUnit(sock, pb, args.out, args.frames, res)
+    hu = FakeHeadUnit(sock, pb, args.out, args.frames, res, args.sync_focus)
     try:
         hu.run()
     except (ConnectionError, socket.timeout) as e:

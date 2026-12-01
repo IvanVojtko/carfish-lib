@@ -58,12 +58,54 @@ application supplies an `AudioStream`:
 
 1. channel open → SETUP{PCM} → CONFIG;
 2. AUDIO_FOCUS_REQUEST{GAIN} on the control channel;
-3. on GAIN / GAIN_MEDIA_ONLY: START, `AudioStream::start()`, DATA chunks
-   (2048 frames = 8192 bytes ≈ 42.7 ms at 48 kHz stereo);
-4. on loss: `AudioStream::stop()`, STOP.
+3. when the focus state allows media (below): START, `AudioStream::start()`,
+   DATA chunks (2048 frames = 8192 bytes ≈ 42.7 ms at 48 kHz stereo);
+4. when it no longer does: `AudioStream::stop()`, STOP;
+5. at `shutdown()`: AUDIO_FOCUS_REQUEST{RELEASE} before BYEBYE_REQUEST.
 
-ACK windowing applies below HU 5.0. Guidance and system audio (16 kHz mono)
-are not implemented yet.
+ACK windowing applies below HU 5.0. SYSTEM audio is not implemented.
+
+### Navigation voice (GUIDANCE sink)
+
+Opened when the head unit advertises a GUIDANCE sink and the application set
+a guidance `AudioStream` (`Session::setGuidanceStream()`). Format: the
+configuration index the HU names in CONFIG, else 48 kHz mono on HU ≥ 1.6 when
+offered, else 16 kHz mono (in practice 16 kHz mono). The stream is started at
+CONFIG and runs all session; the library gates it (ported from Autosail's
+`AudioOut`):
+
+1. a chunk with a sample beyond ±8 opens a prompt:
+   AUDIO_FOCUS_REQUEST{GAIN_TRANSIENT_MAY_DUCK};
+2. until focus is granted, up to 1 s of the newest audio is held;
+3. once granted: START, then DATA after a 200 ms lead, the whole backlog in
+   order (below HU 5.0: up to max_unacked + 4 in flight, the rest waits for
+   ACKs);
+4. 3 s without sound: STOP, then AUDIO_FOCUS_REQUEST{GAIN} when media audio
+   is open (back to the music), else {RELEASE};
+5. focus lost mid-prompt: STOP and drop the backlog; a new START follows if
+   focus comes back while the prompt still sounds.
+
+The session emits `guidanceChannelKnown(bool)` after discovery. A car without a
+GUIDANCE sink hears the voice only if the application mixes it into media.
+
+### Audio focus
+
+Ported from Autosail's `CarAudioFocus`. AUDIO_FOCUS_NOTIFICATION `{1 state,
+2 unsolicited}`; an answer is a notification with `unsolicited = false` while
+a prompt is sounding.
+
+| State | Media plays | Voice plays |
+|---|---|---|
+| 1 GAIN, 6 GAIN_MEDIA_ONLY | yes | yes |
+| 2 GAIN_TRANSIENT | only if unsolicited (answering the prompt it is the voice's) | yes |
+| 4 LOSS_TRANSIENT_CAN_DUCK | yes (the car ducks it) | yes |
+| 7 GAIN_TRANSIENT_GUIDANCE_ONLY | no | yes |
+| 3 LOSS | no | only as the answer to the prompt (Ford SYNC 4) |
+| 5 LOSS_TRANSIENT | no | no |
+
+Requests: GAIN 1, GAIN_TRANSIENT 2, GAIN_TRANSIENT_MAY_DUCK 3, RELEASE 4.
+The library does not re-ask when a car leaves a GAIN unanswered (Autosail
+asks twice more at 500 ms intervals).
 
 ### Microphone (MediaSource, car → phone)
 

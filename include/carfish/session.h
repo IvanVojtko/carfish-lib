@@ -8,6 +8,7 @@
 #include <QHash>
 #include <QImage>
 #include <QObject>
+#include <QPair>
 #include <QPointF>
 #include <QRect>
 #include <QSet>
@@ -66,10 +67,25 @@ public:
 
     // The session takes ownership of the streams (they become its children).
     // video is required (a head unit without a video sink is refused); audio
-    // may be null, then no media audio channel is opened.
+    // may be null, then no media audio channel is opened. The navigation voice
+    // is a second, optional stream: see setGuidanceStream().
     Session(Transport *transport, const Config &config, VideoStream *video,
             AudioStream *audio = nullptr, QObject *parent = nullptr);
     ~Session() override;
+
+    // Navigation voice for the head unit's guidance channel (usually 16 kHz
+    // mono). Optional; call before start(). The session takes ownership. The
+    // stream is started once the channel is configured and runs for the whole
+    // session: emit silence (or nothing) between prompts. The session gates it
+    // itself: on sound it asks the car for transient (ducking) focus and holds
+    // up to 1 s of audio until the car grants it; after 3 s of silence it
+    // closes the channel and hands focus back. If the car has no guidance
+    // channel (see guidanceChannelKnown()), mix the voice into the media
+    // AudioStream instead.
+    void setGuidanceStream(AudioStream *guidance);
+    // Whether the head unit advertised a guidance audio channel. Valid after
+    // guidanceChannelKnown() was emitted.
+    bool hasGuidanceChannel() const { return m_carHasGuidance; }
 
     void start();
     void shutdown();
@@ -132,10 +148,15 @@ signals:
     void microphoneData(const QByteArray &pcm);
     void microphoneStopped();
 
+    // After service discovery: whether the head unit has a guidance (navigation
+    // voice) audio channel. When it has none, the application should play the
+    // navigation voice through the media AudioStream (mixed with the music).
+    void guidanceChannelKnown(bool available);
+
 private:
     enum class Phase { WaitVersion, Handshake, WaitAuth, Discovery, Running, Closed };
 
-    enum class Kind { Video, MediaAudio, Input, Sensor, Mic, Nav, PhoneStatus, MediaStatus };
+    enum class Kind { Video, MediaAudio, GuidanceAudio, Input, Sensor, Mic, Nav, PhoneStatus, MediaStatus };
     struct VideoMode {
         QSize size;
         QRect contentRect; // visible part after the HU crops its margins
@@ -162,6 +183,8 @@ private:
         // audio
         int sampleRate = 48000;
         int channels = 2;
+        QVector<QPair<int, int>> audioModes; // (rate, channels) per HU configuration index
+        bool configured = false;   // MEDIA_CONFIG received
         // diagnostics (per stats interval)
         int txFrames = 0;
         int acks = 0;
@@ -186,6 +209,22 @@ private:
     void dispatchRelative(quint32 keycode, int delta); // rotary/knob/scroll steps
     void onSensorBatch(const QByteArray &body);
     void onAudioFocus(const QByteArray &body);
+
+    // Audio focus for the two output streams (ported from Autosail's
+    // CarAudioFocus): media holds GAIN while its channel is up; navigation
+    // voice asks for GAIN_TRANSIENT_MAY_DUCK per prompt, then GAIN back (or
+    // RELEASE without media).
+    void requestAudioFocus(int request);
+    void requestGuidanceFocus(bool playing);
+    bool guidanceGranted() const { return m_mediaFocus || m_guidanceFocus || m_guidanceAnswered; }
+    void applyMediaFocus();
+
+    // Navigation voice (see setGuidanceStream()).
+    void sendGuidance(const QByteArray &pcm, quint64 timestampUs);
+    void pumpGuidance();
+    void endGuidancePrompt();      // 3 s of silence: close the channel, hand focus back
+    void stopGuidanceStream();     // MEDIA_STOP + log the stream's numbers
+    void clearGuidanceQueue();
 
     // Microphone (car mic -> phone). Opened on demand (e.g. a voice key).
     void requestMicrophone(bool on);
@@ -234,6 +273,24 @@ private:
     AudioStream *m_audio;
     int m_videoChannel = -1;
     int m_mediaAudioChannel = -1;
+    // Navigation voice and the audio focus state.
+    AudioStream *m_guidance = nullptr;
+    int m_guidanceChannel = -1;
+    bool m_carHasGuidance = false;
+    bool m_mediaWantsFocus = false;   // media channel up: we hold (or asked for) GAIN
+    bool m_focusRequested = false;    // some focus asked for and not released
+    bool m_mediaFocus = false;        // the car's last state lets media play
+    bool m_guidanceFocus = false;     //   ... lets navigation voice play
+    bool m_guidanceAnswered = false;  // the car answered the prompt's request (Ford SYNC: with LOSS)
+    bool m_guidancePlaying = false;   // a prompt is sounding (silence gate open)
+    bool m_guidancePriming = false;   // stream started, building its 200 ms lead
+    bool m_syncLossLogged = false;
+    struct PcmChunk { QByteArray pcm; quint64 timestampUs; };
+    QVector<PcmChunk> m_guidanceQueue;
+    int m_guidanceQueuedBytes = 0;
+    QTimer m_guidanceSilence;         // fires after 3 s without sound
+    qint64 m_guidanceStreamStartMs = 0;
+    int m_guidanceSent = 0, m_guidanceDropped = 0;
     int m_micChannel = -1;
     int m_navChannel = -1;
     int m_phoneStatusChannel = -1;

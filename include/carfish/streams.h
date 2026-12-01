@@ -49,6 +49,11 @@ signals:
 // endian PCM at the rate and channel count the head unit asked for (normally
 // 48 kHz stereo). The session starts it when the head unit grants audio focus
 // and stops it when focus is lost. Chunks of 2048 frames match the stock phone.
+//
+// The same interface supplies the navigation voice (Session::setGuidanceStream(),
+// normally 16 kHz mono): that stream is started when the guidance channel is
+// configured and runs until the session ends; the session sends it to the car
+// only while it is not silent.
 class AudioStream : public QObject
 {
     Q_OBJECT

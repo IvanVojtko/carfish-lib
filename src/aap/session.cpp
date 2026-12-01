@@ -29,6 +29,15 @@ using namespace ::aap;
 static constexpr quint16 kVersionMajor = 1;
 static constexpr quint16 kVersionMinor = 7;
 
+// Navigation voice gate (Autosail's AudioOut): a prompt ends after 3 s without
+// a sample above +-8; up to 1 s is held while the car decides on focus; a
+// started stream gets a 200 ms lead before data flows; beyond the head unit's
+// unacked window a few more chunks may be in flight.
+static constexpr int kGuidanceSilenceMs = 3000;
+static constexpr int kGuidanceMaxQueuedMs = 1000;
+static constexpr int kGuidancePrimeMs = 200;
+static constexpr int kGuidanceSlack = 4;
+
 static quint64 monotonicUs()
 {
     timespec ts;
@@ -140,6 +149,10 @@ Session::Session(Transport *transport, const Config &config, VideoStream *video,
     m_navFlush.setSingleShot(true);
     connect(&m_navFlush, &QTimer::timeout, this, &Session::flushNavGuidance);
 
+    m_guidanceSilence.setSingleShot(true);
+    m_guidanceSilence.setInterval(kGuidanceSilenceMs);
+    connect(&m_guidanceSilence, &QTimer::timeout, this, &Session::endGuidancePrompt);
+
     connect(m_transport, &Transport::note, this, &Session::log);
     m_stats.setInterval(10000);
     connect(&m_stats, &QTimer::timeout, this, &Session::logStats);
@@ -167,6 +180,7 @@ void Session::logStats()
                        .arg(m_rxMsgs).arg(m_lastRxMs ? (qint64(monotonicUs() / 1000) - m_lastRxMs) / 1000.0 : -1.0, 0, 'f', 1);
     line += media(m_videoChannel, QStringLiteral("video"));
     line += media(m_mediaAudioChannel, QStringLiteral("audio"));
+    line += media(m_guidanceChannel, QStringLiteral("voice"));
     const QString t = m_transport->takeStats();
     if (!t.isEmpty())
         line += QStringLiteral(", ") + t;
@@ -206,7 +220,25 @@ void Session::stopMedia()
     stopVideo();
     if (m_audio)
         m_audio->stop();
+    if (m_guidance)
+        m_guidance->stop();
+    m_guidanceSilence.stop();
+    m_guidancePlaying = false;
+    clearGuidanceQueue();
     endMicrophone();
+}
+
+void Session::setGuidanceStream(AudioStream *guidance)
+{
+    if (guidance == m_guidance)
+        return;
+    delete m_guidance;
+    m_guidance = guidance;
+    if (!m_guidance)
+        return;
+    m_guidance->setParent(this);
+    connect(m_guidance, &AudioStream::pcm, this, &Session::sendGuidance);
+    connect(m_guidance, &AudioStream::log, this, &Session::log);
 }
 
 void Session::start()
@@ -222,6 +254,9 @@ void Session::start()
 void Session::shutdown()
 {
     if (m_phase == Phase::Running) {
+        // Hand the car its sound back before leaving (Android Auto does).
+        if (m_focusRequested)
+            requestAudioFocus(AUDIO_FOCUS_RELEASE);
         ByeByeRequest bye;
         bye.set_reason(1); // USER_SELECTION
         send(0, MSG_BYEBYE_REQUEST, bye.SerializeAsString());
@@ -571,6 +606,21 @@ void Session::onServiceDiscovery(const QByteArray &body)
                 }
                 m_channels.insert(ch, info);
                 m_mediaAudioChannel = ch;
+            } else if (sink.audio_type() == AUDIO_GUIDANCE && !m_carHasGuidance) {
+                m_carHasGuidance = true;
+                QStringList modes;
+                ChannelInfo info{Kind::GuidanceAudio};
+                for (const AudioConfig &ac : sink.audio_configs()) {
+                    info.audioModes.append(qMakePair(int(ac.sample_rate()), int(ac.channels())));
+                    modes << QStringLiteral("%1 Hz x%2").arg(ac.sample_rate()).arg(ac.channels());
+                }
+                log(tr("head unit has a navigation voice channel (%1)%2")
+                        .arg(modes.isEmpty() ? tr("no formats listed") : modes.join(QStringLiteral(", ")),
+                             m_guidance ? QString() : tr("; no guidance stream set, not opened")));
+                if (m_guidance) {
+                    m_channels.insert(ch, info);
+                    m_guidanceChannel = ch;
+                }
             }
         } else if (svc.has_input_source_service()) {
             ChannelInfo info{Kind::Input};
@@ -667,6 +717,9 @@ void Session::onServiceDiscovery(const QByteArray &body)
         fail(tr("head unit offers no video sink"));
         return;
     }
+    if (!m_carHasGuidance)
+        log(tr("head unit has no navigation voice channel: the voice must go with the media audio"));
+    emit guidanceChannelKnown(m_carHasGuidance);
 
     // Channel open requests carry the CONTROL flag on the service channel.
     for (auto it = m_channels.cbegin(); it != m_channels.cend(); ++it) {
@@ -700,6 +753,7 @@ void Session::onChannel(ChannelInfo &ch, quint8 channel, const Message &msg)
     switch (ch.kind) {
     case Kind::Video:
     case Kind::MediaAudio:
+    case Kind::GuidanceAudio:
         if (id == MEDIA_CONFIG) {
             onMediaConfig(ch, channel, body);
         } else if (id == MEDIA_ACK) {
@@ -707,6 +761,8 @@ void Session::onChannel(ChannelInfo &ch, quint8 channel, const Message &msg)
             parse(ack, body);
             ch.unacked = qMax(0, ch.unacked - int(qMax(1u, ack.ack())));
             ch.acks += int(qMax(1u, ack.ack()));
+            if (ch.kind == Kind::GuidanceAudio)
+                pumpGuidance(); // the car's window has room again
         } else if (id == MEDIA_VIDEO_FOCUS_NOTIFICATION && ch.kind == Kind::Video) {
             onVideoFocus(ch, channel, body);
         } else {
@@ -907,7 +963,8 @@ void Session::onChannelOpened(ChannelInfo &ch, quint8 channel)
         send(channel, MEDIA_SETUP, setup.SerializeAsString());
         break;
     }
-    case Kind::MediaAudio: {
+    case Kind::MediaAudio:
+    case Kind::GuidanceAudio: {
         MediaSetup setup;
         setup.set_type(CODEC_PCM);
         send(channel, MEDIA_SETUP, setup.SerializeAsString());
@@ -996,11 +1053,51 @@ void Session::onMediaConfig(ChannelInfo &ch, quint8 channel, const QByteArray &b
     ch.configIndex = cfg.configuration_indices_size() > 0 ? int(cfg.configuration_indices(0)) : 0;
 
     if (ch.kind == Kind::MediaAudio) {
+        ch.configured = true;
         log(tr("media audio channel ready: %1 Hz x%2").arg(ch.sampleRate).arg(ch.channels));
         // Ask for audio focus; streaming starts once the HU grants it.
-        AudioFocusRequest req;
-        req.set_request(AUDIO_FOCUS_GAIN);
-        send(0, MSG_AUDIO_FOCUS_REQUEST, req.SerializeAsString());
+        m_mediaWantsFocus = true;
+        requestAudioFocus(AUDIO_FOCUS_GAIN);
+        return;
+    }
+    if (ch.kind == Kind::GuidanceAudio) {
+        // The format: the one the head unit names, else (Autosail's choice)
+        // 48 kHz mono on head units >= 1.6 when offered, else 16 kHz mono.
+        int idx = -1;
+        if (cfg.configuration_indices_size() > 0 && int(cfg.configuration_indices(0)) < ch.audioModes.size()) {
+            idx = int(cfg.configuration_indices(0));
+        } else {
+            auto find = [&ch](int rate) {
+                for (int i = 0; i < ch.audioModes.size(); ++i)
+                    if (ch.audioModes[i].first == rate && ch.audioModes[i].second == 1)
+                        return i;
+                return -1;
+            };
+            if (!legacyHeadUnit())
+                idx = find(48000);
+            if (idx < 0)
+                idx = find(16000);
+        }
+        if (idx < 0)
+            idx = 0;
+        if (idx < ch.audioModes.size()) {
+            ch.sampleRate = ch.audioModes[idx].first;
+            ch.channels = ch.audioModes[idx].second;
+        } else {
+            ch.sampleRate = 16000;
+            ch.channels = 1;
+        }
+        ch.configIndex = idx;
+        ch.configured = true;
+        log(tr("navigation voice channel ready: %1 Hz x%2, max unacked %3")
+                .arg(ch.sampleRate).arg(ch.channels).arg(cfg.max_unacked()));
+        // The stream runs for the whole session; the silence gate in
+        // sendGuidance() decides when the car hears it.
+        QString error;
+        if (!m_guidance->start(ch.sampleRate, ch.channels, &error))
+            log(tr("navigation voice capture failed: %1").arg(error));
+        else
+            log(tr("navigation voice: capturing %1").arg(m_guidance->describe()));
         return;
     }
 
@@ -1116,15 +1213,89 @@ void Session::sendVideoFrame(const QByteArray &au, quint64, bool keyFrame)
     sendMedia(quint8(m_videoChannel), MEDIA_DATA, monotonicUs(), au, true);
 }
 
+// --- audio focus (Autosail's CarAudioFocus) ---------------------------------
+
+// Whether the car's focus state lets media play. LOSS_TRANSIENT_CAN_DUCK: the
+// car ducks us (e.g. its own navigation prompt), keep playing. GAIN_TRANSIENT
+// is the music's too unless it answers our navigation prompt's request.
+static bool mediaAllowed(int state, bool gainTransientIsMedia)
+{
+    switch (state) {
+    case AUDIO_FOCUS_STATE_GAIN:
+    case AUDIO_FOCUS_STATE_GAIN_MEDIA_ONLY:
+    case AUDIO_FOCUS_STATE_LOSS_TRANSIENT_CAN_DUCK:
+        return true;
+    case AUDIO_FOCUS_STATE_GAIN_TRANSIENT:
+        return gainTransientIsMedia;
+    default:
+        return false;
+    }
+}
+
+// Whether it lets navigation voice play (besides mediaAllowed()).
+static bool guidanceAllowed(int state)
+{
+    return state == AUDIO_FOCUS_STATE_GAIN_TRANSIENT_GUIDANCE_ONLY || state == AUDIO_FOCUS_STATE_GAIN_TRANSIENT
+        || state == AUDIO_FOCUS_STATE_LOSS_TRANSIENT_CAN_DUCK;
+}
+
+void Session::requestAudioFocus(int request)
+{
+    AudioFocusRequest req;
+    req.set_request(request);
+    send(0, MSG_AUDIO_FOCUS_REQUEST, req.SerializeAsString());
+    m_focusRequested = request != AUDIO_FOCUS_RELEASE;
+}
+
+void Session::requestGuidanceFocus(bool playing)
+{
+    m_guidanceAnswered = false;
+    m_guidancePlaying = playing;
+    if (playing) {
+        log(tr("navigation voice: prompt, asking the car to duck its sound"));
+        requestAudioFocus(AUDIO_FOCUS_GAIN_TRANSIENT_MAY_DUCK);
+    } else if (m_mediaWantsFocus) {
+        requestAudioFocus(AUDIO_FOCUS_GAIN); // back to the music
+    } else {
+        requestAudioFocus(AUDIO_FOCUS_RELEASE);
+        m_mediaFocus = false;
+        m_guidanceFocus = false;
+    }
+}
+
 void Session::onAudioFocus(const QByteArray &body)
 {
     AudioFocusNotification n;
     parse(n, body);
-    log(tr("audio focus state %1").arg(n.state()));
+    const int state = n.state();
+    log(tr("audio focus state %1%2").arg(state).arg(n.unsolicited() ? tr(" (car's own decision)") : QString()));
+    const bool answersGuidance = !n.unsolicited() && m_guidancePlaying;
+    if (answersGuidance) {
+        // Ford SYNC 4 answers the transient may-duck request with a plain LOSS
+        // (meant for the music): take any answer but LOSS_TRANSIENT (a call,
+        // the car's own source) as a grant, or the prompt would wait for a
+        // GAIN that never comes.
+        m_guidanceAnswered = state != AUDIO_FOCUS_STATE_LOSS_TRANSIENT;
+        if (state == AUDIO_FOCUS_STATE_LOSS && !m_syncLossLogged) {
+            m_syncLossLogged = true;
+            log(tr("head unit answered the navigation prompt with LOSS (as Ford SYNC does): playing it anyway"));
+        }
+    }
+    // A GAIN_TRANSIENT answering the prompt is for the voice: the music waits.
+    m_mediaFocus = mediaAllowed(state, !answersGuidance);
+    m_guidanceFocus = guidanceAllowed(state);
+    applyMediaFocus();
+    pumpGuidance();
+}
+
+void Session::applyMediaFocus()
+{
     if (m_mediaAudioChannel < 0)
         return;
     ChannelInfo &ch = m_channels[quint8(m_mediaAudioChannel)];
-    const bool gained = n.state() == AUDIO_FOCUS_STATE_GAIN || n.state() == AUDIO_FOCUS_STATE_GAIN_MEDIA_ONLY;
+    if (!ch.configured || !m_mediaWantsFocus)
+        return;
+    const bool gained = m_mediaFocus;
     if (gained && !ch.started) {
         ch.sessionId = m_nextSessionId++ & 0xff;
         ch.unacked = 0;
@@ -1160,6 +1331,126 @@ void Session::sendAudio(const QByteArray &pcm, quint64)
     ++ch.unacked;
     ++ch.txFrames;
     sendMedia(quint8(m_mediaAudioChannel), MEDIA_DATA, monotonicUs(), pcm, true);
+}
+
+// --- navigation voice (Autosail's AudioOut silence gate) ----------------------
+
+// No sample beyond +-8 (every 4th sample is enough to tell).
+static bool isSilent(const QByteArray &pcm)
+{
+    const auto *p = reinterpret_cast<const uchar *>(pcm.constData());
+    for (int i = 0; i + 1 < pcm.size(); i += 8) {
+        const qint16 s = qint16(p[i] | (p[i + 1] << 8));
+        if (s > 8 || s < -8)
+            return false;
+    }
+    return true;
+}
+
+void Session::sendGuidance(const QByteArray &pcm, quint64)
+{
+    if (m_guidanceChannel < 0 || m_phase != Phase::Running || pcm.isEmpty())
+        return;
+    ChannelInfo &ch = m_channels[quint8(m_guidanceChannel)];
+    if (!ch.configured)
+        return;
+    if (!isSilent(pcm)) {
+        m_guidanceSilence.start(); // (re)arm: the prompt ends 3 s after its last sound
+        if (!m_guidancePlaying)
+            requestGuidanceFocus(true);
+    }
+    if (!m_guidancePlaying)
+        return;
+    // Hold the newest second at most while the car decides on focus or its
+    // window is full; the voice keeps its whole backlog (no live trimming).
+    const int bytesPerMs = qMax(1, ch.sampleRate * ch.channels * 2 / 1000);
+    m_guidanceQueue.append({ pcm, monotonicUs() });
+    m_guidanceQueuedBytes += pcm.size();
+    while (m_guidanceQueue.size() > 1 && m_guidanceQueuedBytes > kGuidanceMaxQueuedMs * bytesPerMs) {
+        m_guidanceQueuedBytes -= m_guidanceQueue.first().pcm.size();
+        m_guidanceQueue.removeFirst();
+        ++m_guidanceDropped;
+    }
+    pumpGuidance();
+}
+
+void Session::pumpGuidance()
+{
+    if (m_guidanceChannel < 0 || !m_guidancePlaying || m_phase != Phase::Running)
+        return;
+    ChannelInfo &ch = m_channels[quint8(m_guidanceChannel)];
+    if (!ch.started) {
+        if (!guidanceGranted() || m_guidanceQueue.isEmpty())
+            return; // keep the sound until the car grants focus
+        ch.sessionId = m_nextSessionId++ & 0xff;
+        ch.unacked = 0;
+        MediaStart start;
+        start.set_session_id(ch.sessionId);
+        start.set_configuration_index(uint32_t(ch.configIndex));
+        send(quint8(m_guidanceChannel), MEDIA_START, start.SerializeAsString());
+        ch.started = true;
+        m_guidancePriming = true;
+        m_guidanceStreamStartMs = qint64(monotonicUs() / 1000);
+        m_guidanceSent = 0;
+    } else if (!guidanceGranted()) {
+        // Focus lost mid-prompt (a call, the car's own source): close the
+        // stream rather than leave it open and starved; a new one starts with
+        // a fresh lead if focus comes back while the prompt still sounds.
+        stopGuidanceStream();
+        clearGuidanceQueue();
+        return;
+    }
+    if (m_guidancePriming) {
+        const int bytesPerMs = qMax(1, ch.sampleRate * ch.channels * 2 / 1000);
+        if (m_guidanceQueuedBytes < kGuidancePrimeMs * bytesPerMs)
+            return;
+        m_guidancePriming = false;
+    }
+    // Audio is ackless from protocol 5.0 on; before that, a few chunks beyond
+    // the head unit's window, then wait for its acks.
+    while (!m_guidanceQueue.isEmpty() && (m_huMajor >= 5 || ch.unacked < ch.maxUnacked + kGuidanceSlack)) {
+        const PcmChunk c = m_guidanceQueue.takeFirst();
+        m_guidanceQueuedBytes -= c.pcm.size();
+        ++ch.unacked;
+        ++ch.txFrames;
+        ++m_guidanceSent;
+        sendMedia(quint8(m_guidanceChannel), MEDIA_DATA, c.timestampUs, c.pcm, true);
+    }
+}
+
+void Session::endGuidancePrompt()
+{
+    if (!m_guidancePlaying)
+        return;
+    stopGuidanceStream();
+    clearGuidanceQueue();
+    if (m_phase == Phase::Running)
+        requestGuidanceFocus(false);
+    else
+        m_guidancePlaying = false;
+}
+
+void Session::stopGuidanceStream()
+{
+    if (m_guidanceChannel < 0)
+        return;
+    ChannelInfo &ch = m_channels[quint8(m_guidanceChannel)];
+    if (!ch.started)
+        return;
+    ch.started = false;
+    m_guidancePriming = false;
+    if (m_phase == Phase::Running)
+        send(quint8(m_guidanceChannel), MEDIA_STOP, MediaStop().SerializeAsString());
+    log(tr("navigation voice: stream %1 s, %2 chunks sent, %3 dropped")
+            .arg((qint64(monotonicUs() / 1000) - m_guidanceStreamStartMs) / 1000.0, 0, 'f', 1)
+            .arg(m_guidanceSent).arg(m_guidanceDropped));
+    m_guidanceSent = m_guidanceDropped = 0;
+}
+
+void Session::clearGuidanceQueue()
+{
+    m_guidanceQueue.clear();
+    m_guidanceQueuedBytes = 0;
 }
 
 // --- instrument cluster turn-by-turn -----------------------------------------
