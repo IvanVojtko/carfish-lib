@@ -9,6 +9,7 @@
 #include <QImage>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPair>
 #include <QtMath>
 #include <QSet>
 #include <QStringList>
@@ -98,6 +99,72 @@ static QSize resolutionSize(int res)
     case RES_2160x3840: return QSize(2160, 3840);
     default: return QSize();
     }
+}
+
+// Two opposite sides of a total-pixel span, each at least 0, leaving at least
+// one pixel between them. The sides are uint32 on the wire, and a C head unit's
+// -1 for "unset" arrives as 4294967295, so never trust them unclamped.
+static QPair<int, int> clampSides(int total, quint32 a, quint32 b)
+{
+    const quint32 room = quint32(qMax(0, total - 1));
+    const quint32 first = qMin(a, room);
+    return qMakePair(int(first), int(qMin(b, room - first)));
+}
+
+// Where the UI goes in a frame of the given size (port of F-Auto's
+// ProjectionLayout). The head unit shows the frame minus its margins
+// (contentRect, which its touch panel covers), and inside that it may draw over
+// some strips itself: its own status bar, a rounded corner (contentInsets).
+// Explicit per-side ui_config margins replace width/height_margin split evenly
+// around a centred rect: head units keep sending both for older phones, so
+// adding them would count the margins twice. The stable insets stand in when a
+// head unit sends only those.
+static void layoutFrame(const QSize &size, quint32 widthMargin, quint32 heightMargin,
+                        const UiConfig *ui, QRect *contentRect, QMargins *contentInsets)
+{
+    QPair<int, int> h, v;
+    if (ui && ui->has_margins()) {
+        h = clampSides(size.width(), ui->margins().left(), ui->margins().right());
+        v = clampSides(size.height(), ui->margins().top(), ui->margins().bottom());
+    } else {
+        // Split like Android's Rect(w/2, (h+1)/2, ...).
+        const int wm = int(qMin(widthMargin, quint32(qMax(0, size.width() - 1))));
+        const int hm = int(qMin(heightMargin, quint32(qMax(0, size.height() - 1))));
+        h = qMakePair(wm / 2, wm - wm / 2);
+        v = qMakePair((hm + 1) / 2, hm - (hm + 1) / 2);
+    }
+    *contentRect = QRect(h.first, v.first, size.width() - h.first - h.second,
+                         size.height() - v.first - v.second);
+
+    const Insets *in = nullptr;
+    if (ui && ui->has_content_insets())
+        in = &ui->content_insets();
+    else if (ui && ui->has_stable_content_insets())
+        in = &ui->stable_content_insets();
+    if (!in) {
+        *contentInsets = QMargins();
+        return;
+    }
+    const QPair<int, int> ih = clampSides(contentRect->width(), in->left(), in->right());
+    const QPair<int, int> iv = clampSides(contentRect->height(), in->top(), in->bottom());
+    *contentInsets = QMargins(ih.first, iv.first, ih.second, iv.second);
+}
+
+// The raw ui_config for the log, so a report from an unknown head unit shows
+// what it asked for. Empty when it sent none.
+static QString describeUiConfig(const UiConfig &ui)
+{
+    const auto sides = [](const Insets &i) {
+        return QStringLiteral("l%1 t%2 r%3 b%4").arg(i.left()).arg(i.top()).arg(i.right()).arg(i.bottom());
+    };
+    QString s;
+    if (ui.has_margins())
+        s += QStringLiteral(" margins ") + sides(ui.margins());
+    if (ui.has_content_insets())
+        s += QStringLiteral(" insets ") + sides(ui.content_insets());
+    if (ui.has_stable_content_insets())
+        s += QStringLiteral(" stable insets ") + sides(ui.stable_content_insets());
+    return s;
 }
 
 template <typename T>
@@ -551,14 +618,15 @@ void Session::onServiceDiscovery(const QByteArray &body)
                     mode.size = resolutionSize(vc.resolution());
                     mode.fps = vc.frame_rate() == FPS_30 ? 30 : 60;
                     mode.density = int(vc.density());
-                    // Margins are split between both sides (Android Rect(w/2, (h+1)/2, ...)).
-                    const int wm = int(vc.width_margin());
-                    const int hm = int(vc.height_margin());
-                    mode.contentRect = QRect(wm / 2, (hm + 1) / 2,
-                                             mode.size.width() - wm, mode.size.height() - hm);
-                    log(tr("video config %1: %2x%3@%4 margins %5x%6 dpi %7")
+                    mode.widthMargin = vc.width_margin();
+                    mode.heightMargin = vc.height_margin();
+                    layoutFrame(mode.size, mode.widthMargin, mode.heightMargin,
+                                vc.has_ui_config() ? &vc.ui_config() : nullptr,
+                                &mode.contentRect, &mode.contentInsets);
+                    log(tr("video config %1: %2x%3@%4 margins %5x%6 dpi %7%8")
                             .arg(info.videoModes.size()).arg(mode.size.width()).arg(mode.size.height())
-                            .arg(mode.fps).arg(wm).arg(hm).arg(mode.density));
+                            .arg(mode.fps).arg(mode.widthMargin).arg(mode.heightMargin).arg(mode.density)
+                            .arg(vc.has_ui_config() ? describeUiConfig(vc.ui_config()) : QString()));
                     info.videoModes.append(mode);
                 }
                 m_channels.insert(ch, info);
@@ -709,6 +777,8 @@ void Session::onChannel(ChannelInfo &ch, quint8 channel, const Message &msg)
             ch.acks += int(qMax(1u, ack.ack()));
         } else if (id == MEDIA_VIDEO_FOCUS_NOTIFICATION && ch.kind == Kind::Video) {
             onVideoFocus(ch, channel, body);
+        } else if (id == MEDIA_UPDATE_UI_CONFIG_REQUEST && ch.kind == Kind::Video) {
+            onUiConfigUpdate(ch, channel, body);
         } else {
             noteUnhandled("media", channel, id, body.size());
         }
@@ -1017,6 +1087,7 @@ void Session::onMediaConfig(ChannelInfo &ch, quint8 channel, const QByteArray &b
         const VideoMode &mode = ch.videoModes[ch.configIndex];
         ch.videoSize = mode.size;
         ch.contentRect = mode.contentRect;
+        ch.contentInsets = mode.contentInsets;
         ch.density = mode.density;
         // 60 fps readback + software conversion is too slow on phones; the
         // HU accepts fewer frames than announced.
@@ -1040,6 +1111,46 @@ void Session::onVideoFocus(ChannelInfo &ch, quint8 channel, const QByteArray &bo
         stopVideo();
 }
 
+void Session::onUiConfigUpdate(ChannelInfo &ch, quint8 channel, const QByteArray &body)
+{
+    // The head unit changed the layout of the running stream (like F-Auto and
+    // the official phone: apply it and confirm with the config now in use).
+    UpdateUiConfigRequest req;
+    parse(req, body);
+    const UiConfig &ui = req.ui_config();
+    log(tr("head unit UI config update:%1").arg(describeUiConfig(ui)));
+    if (ch.configIndex < ch.videoModes.size()) {
+        VideoMode &mode = ch.videoModes[ch.configIndex];
+        layoutFrame(mode.size, mode.widthMargin, mode.heightMargin, &ui,
+                    &mode.contentRect, &mode.contentInsets);
+        if (mode.contentRect != ch.contentRect) {
+            m_touchSrcX = m_touchSrcY = 0; // the visible area moved: work the touch source out again
+        }
+        ch.contentRect = mode.contentRect;
+        ch.contentInsets = mode.contentInsets;
+        if (ch.started)
+            m_video->updateLayout(videoFormat(ch));
+    }
+    UpdateUiConfigReply reply;
+    *reply.mutable_ui_config() = ui;
+    send(channel, MEDIA_UPDATE_UI_CONFIG_REPLY, reply.SerializeAsString());
+}
+
+VideoFormat Session::videoFormat(const ChannelInfo &ch) const
+{
+    // Bitrate heuristic from the phone app: 2.75 bit per visible pixel + 1.5 Mbit/s.
+    const int pixels = ch.contentRect.width() * ch.contentRect.height();
+    const int kbps = qMax(2000, int(pixels * 2.75 / 1000) + 1500) * (ch.fps >= 60 ? 2 : 1);
+    VideoFormat format;
+    format.size = ch.videoSize;
+    format.contentRect = ch.contentRect;
+    format.contentInsets = ch.contentInsets;
+    format.fps = ch.fps;
+    format.density = ch.density;
+    format.bitrateKbps = kbps;
+    return format;
+}
+
 void Session::startVideo(ChannelInfo &ch, quint8 channel)
 {
     if (ch.started)
@@ -1057,16 +1168,7 @@ void Session::startVideo(ChannelInfo &ch, quint8 channel)
     ch.started = true;
 
     QString error;
-    // Bitrate heuristic from the phone app: 2.75 bit per visible pixel + 1.5 Mbit/s.
-    const int pixels = ch.contentRect.width() * ch.contentRect.height();
-    const int kbps = qMax(2000, int(pixels * 2.75 / 1000) + 1500) * (ch.fps >= 60 ? 2 : 1);
-    VideoFormat format;
-    format.size = ch.videoSize;
-    format.contentRect = ch.contentRect;
-    format.fps = ch.fps;
-    format.density = ch.density;
-    format.bitrateKbps = kbps;
-    if (!m_video->start(format, &error)) {
+    if (!m_video->start(videoFormat(ch), &error)) {
         fail(error);
         return;
     }

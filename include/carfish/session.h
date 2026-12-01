@@ -139,6 +139,9 @@ private:
     struct VideoMode {
         QSize size;
         QRect contentRect; // visible part after the HU crops its margins
+        QMargins contentInsets; // inside contentRect: what the HU draws over
+        quint32 widthMargin = 0;  // as sent, to lay out again on a UI config update
+        quint32 heightMargin = 0;
         int fps = 30;
         int density = 160;
     };
@@ -155,6 +158,7 @@ private:
         int configIndex = 0;
         QSize videoSize;
         QRect contentRect;
+        QMargins contentInsets;
         int fps = 30;
         int density = 160;
         QSize touchSize;
@@ -176,6 +180,7 @@ private:
     void onChannelOpened(ChannelInfo &ch, quint8 channel);
     void onMediaConfig(ChannelInfo &ch, quint8 channel, const QByteArray &body);
     void onVideoFocus(ChannelInfo &ch, quint8 channel, const QByteArray &body);
+    void onUiConfigUpdate(ChannelInfo &ch, quint8 channel, const QByteArray &body);
     void onInput(const ChannelInfo &ch, const QByteArray &body);
     void onPhoneStatusInput(const QByteArray &body);
     void onMediaPlaybackInput(const QByteArray &body);
@@ -205,6 +210,7 @@ private:
     bool energyForecastHu() const { return m_huMajor > 5 || (m_huMajor == 5 && m_huMinor > 0); }
 
     void startVideo(ChannelInfo &ch, quint8 channel);
+    VideoFormat videoFormat(const ChannelInfo &ch) const;
     void stopVideo();
     void stopMedia();                 // video, audio and microphone
     void sendVideoConfig(const QByteArray &spsPps);

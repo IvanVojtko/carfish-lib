@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QMargins>
 #include <QObject>
 #include <QRect>
 #include <QSize>
@@ -15,6 +16,11 @@ namespace carfish {
 struct VideoFormat {
     QSize size;           // encoded frame size (one of the AAP resolutions)
     QRect contentRect;    // the part of the frame the head unit shows (frame minus its margins)
+    // Inside contentRect, the strips the head unit draws over (its own status
+    // bar, a rounded corner, ...). Keep the UI clear of them: lay it out in
+    // contentRect.marginsRemoved(contentInsets). Touch still covers all of
+    // contentRect, so a UI laid out there gets the matching touches.
+    QMargins contentInsets;
     int fps = 30;         // frames per second to produce
     int density = 160;    // the head unit's dpi, for UI sizing
     int bitrateKbps = 0;  // suggested encoder bitrate (the stock phone's heuristic)
@@ -37,6 +43,9 @@ public:
     virtual bool start(const VideoFormat &format, QString *error) = 0;
     virtual void stop() = 0;
     virtual void requestKeyFrame() = 0;
+    // The head unit changed contentRect/contentInsets of the running stream
+    // (size and fps stay the same): lay the UI out again. Optional.
+    virtual void updateLayout(const VideoFormat &format) { Q_UNUSED(format) }
 
 signals:
     void codecConfig(const QByteArray &spsPps);

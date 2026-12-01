@@ -48,11 +48,12 @@ except ImportError as e:
 
 
 class HeadUnitSim(fake_hu.FakeHeadUnit):
-    def __init__(self, sock, pb, res, margins, touch, aap_version, scale):
+    def __init__(self, sock, pb, res, margins, touch, aap_version, scale, insets=None):
         # Reuse the base protocol machinery; /dev/null stands in for the file
         # recorder and the huge frame count disables the scripted bye-bye.
         super().__init__(sock, pb, os.devnull, frames=10 ** 9, res=res)
         self.margin_w, self.margin_h = margins
+        self.insets = insets  # (left, top, right, bottom) the HU draws over, or None
         self.touch_w, self.touch_h = touch
         self.aap_major, self.aap_minor = aap_version
         self.scale = scale
@@ -138,9 +139,13 @@ class HeadUnitSim(fake_hu.FakeHeadUnit):
         video = r.services.add(id=1)
         video.media_sink_service.codec_type = pb.CODEC_H264_BP
         video.media_sink_service.display_type = 0  # main display
-        video.media_sink_service.video_configs.add(
+        vc = video.media_sink_service.video_configs.add(
             resolution=self.res_enum, frame_rate=pb.FPS_60,
             width_margin=self.margin_w, height_margin=self.margin_h, density=185)
+        if self.insets:
+            l, t, rr, b = self.insets
+            vc.ui_config.content_insets.left, vc.ui_config.content_insets.top = l, t
+            vc.ui_config.content_insets.right, vc.ui_config.content_insets.bottom = rr, b
 
         audio = r.services.add(id=5)
         audio.media_sink_service.codec_type = pb.CODEC_PCM
@@ -477,6 +482,8 @@ def main():
     ap.add_argument("--res", help="override resolution, e.g. 1920x1080")
     ap.add_argument("--margins", help="override margins WxH, e.g. 878x0")
     ap.add_argument("--touch", help="override touch resolution, e.g. 1920x1080")
+    ap.add_argument("--insets", metavar="L,T,R,B",
+                    help="content insets the HU draws over (its own status bar), e.g. 0,60,0,0")
     ap.add_argument("--aap-version", default="1.6", help="AAP version to request (default 1.6)")
     ap.add_argument("--scale", type=float, default=0.0,
                     help="display scale (0 = auto-fit to ~1280 wide)")
@@ -504,7 +511,10 @@ def main():
     pb = fake_hu.load_proto()
     print(f"HU: connecting to {args.host}:{args.port} ...")
     sock = socket.create_connection((args.host, args.port), timeout=30)
-    sim = HeadUnitSim(sock, pb, res, margins, touch, (major, minor), scale)
+    insets = tuple(int(v) for v in args.insets.split(",")) if args.insets else None
+    if insets is not None and len(insets) != 4:
+        sys.exit("--insets needs four numbers: L,T,R,B")
+    sim = HeadUnitSim(sock, pb, res, margins, touch, (major, minor), scale, insets)
     sim.save_path = args.save
     sim.taps = [tuple(int(v) for v in t.split(",")) for t in args.tap]
     try:

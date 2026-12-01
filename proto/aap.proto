@@ -47,6 +47,8 @@ enum MediaMessage {
     MEDIA_MICROPHONE_RESPONSE = 32774; // 0x8006 HU -> phone
     MEDIA_VIDEO_FOCUS_REQUEST = 32775;      // 0x8007 phone -> HU
     MEDIA_VIDEO_FOCUS_NOTIFICATION = 32776; // 0x8008 HU -> phone
+    MEDIA_UPDATE_UI_CONFIG_REQUEST = 32777; // 0x8009 HU -> phone (new margins/insets mid-stream)
+    MEDIA_UPDATE_UI_CONFIG_REPLY = 32778;   // 0x800A phone -> HU (the UiConfig now in use)
 }
 
 enum InputMessage {
@@ -203,6 +205,17 @@ message UiConfig {
     optional Insets margins = 1;
     optional Insets content_insets = 2;
     optional Insets stable_content_insets = 3;
+}
+
+// HU -> phone on the video channel: the head unit changed the layout of the
+// running stream (e.g. it now draws its own bar over part of the picture).
+message UpdateUiConfigRequest {
+    optional UiConfig ui_config = 1;
+}
+
+// phone -> HU: confirms the UiConfig the phone now lays its UI out with.
+message UpdateUiConfigReply {
+    optional UiConfig ui_config = 1;
 }
 
 // [ycn]
