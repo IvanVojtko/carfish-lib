@@ -48,12 +48,13 @@ except ImportError as e:
 
 
 class HeadUnitSim(fake_hu.FakeHeadUnit):
-    def __init__(self, sock, pb, res, margins, touch, aap_version, scale, insets=None):
+    def __init__(self, sock, pb, res, margins, touch, aap_version, scale, insets=None, focus="grant"):
         # Reuse the base protocol machinery; /dev/null stands in for the file
         # recorder and the huge frame count disables the scripted bye-bye.
         super().__init__(sock, pb, os.devnull, frames=10 ** 9, res=res)
         self.margin_w, self.margin_h = margins
         self.insets = insets  # (left, top, right, bottom) the HU draws over, or None
+        self.focus = focus    # how the HU answers VIDEO_FOCUS_REQUEST, see --focus
         self.touch_w, self.touch_h = touch
         self.aap_major, self.aap_minor = aap_version
         self.scale = scale
@@ -178,6 +179,18 @@ class HeadUnitSim(fake_hu.FakeHeadUnit):
               f"touch {self.touch_w}x{self.touch_h}, media audio 48k stereo, cluster nav, now playing")
         return r.SerializeToString()
 
+    def _give_focus(self, ch):
+        # The driver "taps Android Auto" on the car: either an unsolicited
+        # PROJECTED notification, or (--focus hu-request) the HU asking the
+        # phone for focus with a VIDEO_FOCUS_REQUEST of its own.
+        pb = self.pb
+        if self.focus == "hu-request":
+            print("HU: asking the phone for video focus (VIDEO_FOCUS_REQUEST mode 1)")
+            self.send(ch, 0x8007, pb.VideoFocusRequest(mode=1, reason=4).SerializeToString())
+        else:
+            print("HU: driver selected Android Auto -> unsolicited focus mode 1")
+            self.send(ch, 0x8008, pb.VideoFocusNotification(mode=1, unsolicited=True).SerializeToString())
+
     def start_audio(self):
         if self.audio:
             return
@@ -269,14 +282,32 @@ class HeadUnitSim(fake_hu.FakeHeadUnit):
             self.send(ch, 0x8003, pb.MediaConfig(status=0, max_unacked=4,
                                                  configuration_indices=[0]).SerializeToString())
         elif mid == 0x8007:  # VIDEO_FOCUS_REQUEST
-            self.send(ch, 0x8008, pb.VideoFocusNotification(mode=1, unsolicited=False).SerializeToString())
-        elif mid == 0x8001:  # MEDIA_START
+            started = self.session is not None
+            if self.focus == "needs-start" and not started:
+                # Like the Honda (protocol 1.0): no stream yet -> keep our own screen.
+                mode = 2
+            elif self.focus in ("native-then-grant", "hu-request"):
+                mode = 2
+                threading.Timer(3.0, self._give_focus, args=(ch,)).start()
+            else:
+                mode = 1
+            print(f"HU: VIDEO_FOCUS_REQUEST (stream {'started' if started else 'not started'}) -> mode {mode}")
+            self.send(ch, 0x8008, pb.VideoFocusNotification(mode=mode, unsolicited=False).SerializeToString())
+        elif mid == 0x8008:  # VIDEO_FOCUS_NOTIFICATION (phone's answer to our request)
+            print(f"HU: phone confirms video focus mode {pb.VideoFocusNotification.FromString(body).mode}")
+        elif mid == 0x8001 and ch in (1, self.media_audio_channel):  # MEDIA_START
+            # Only the media sinks: 0x8001 is also SENSOR_REQUEST (channel 3,
+            # handled below), which this branch used to swallow.
             st = pb.MediaStart.FromString(body)
             if ch == self.media_audio_channel:
                 self.audio_session = st.session_id
                 self.start_audio()
             else:
                 self.session = st.session_id
+                print(f"HU: video START session {st.session_id}")
+        elif mid == 0x8002 and ch == 1:  # MEDIA_STOP on the video channel (id 1, see discovery)
+            print("HU: video STOP")
+            self.session = None
         elif mid == 0x0001:  # MEDIA_CODEC_CONFIG (SPS/PPS)
             self._feed_video(body)
         elif mid == 0x0000:  # MEDIA_DATA ([u64 ts][payload])
@@ -482,6 +513,12 @@ def main():
     ap.add_argument("--res", help="override resolution, e.g. 1920x1080")
     ap.add_argument("--margins", help="override margins WxH, e.g. 878x0")
     ap.add_argument("--touch", help="override touch resolution, e.g. 1920x1080")
+    ap.add_argument("--focus", default="grant",
+                    choices=["grant", "needs-start", "native-then-grant", "hu-request"],
+                    help="how the HU answers the phone's video focus request: grant (default); "
+                         "needs-start (NATIVE until the video stream has STARTed, like a Honda on "
+                         "protocol 1.0); native-then-grant (NATIVE, then unsolicited PROJECTED 3 s "
+                         "later); hu-request (NATIVE, then the HU sends its own focus request)")
     ap.add_argument("--insets", metavar="L,T,R,B",
                     help="content insets the HU draws over (its own status bar), e.g. 0,60,0,0")
     ap.add_argument("--aap-version", default="1.6", help="AAP version to request (default 1.6)")
@@ -514,7 +551,7 @@ def main():
     insets = tuple(int(v) for v in args.insets.split(",")) if args.insets else None
     if insets is not None and len(insets) != 4:
         sys.exit("--insets needs four numbers: L,T,R,B")
-    sim = HeadUnitSim(sock, pb, res, margins, touch, (major, minor), scale, insets)
+    sim = HeadUnitSim(sock, pb, res, margins, touch, (major, minor), scale, insets, args.focus)
     sim.save_path = args.save
     sim.taps = [tuple(int(v) for v in t.split(",")) for t in args.tap]
     try:

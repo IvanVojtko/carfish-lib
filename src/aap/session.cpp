@@ -193,6 +193,16 @@ Session::Session(Transport *transport, const Config &config, VideoStream *video,
     connect(m_transport, &Transport::connected, this, [this] {
         log(tr("transport connected, waiting for head unit's first AAP message"));
         emit stateChanged(tr("Connected, waiting for head unit"));
+        m_firstMessage.start();
+    });
+    // The head unit always opens with a version request. One that sends
+    // nothing (a Honda after it DISABLEd the USB link) would otherwise leave
+    // the session waiting forever; F-Auto gives up after the same 15 s.
+    m_firstMessage.setSingleShot(true);
+    m_firstMessage.setInterval(15000);
+    connect(&m_firstMessage, &QTimer::timeout, this, [this] {
+        if (m_phase == Phase::WaitVersion)
+            fail(tr("head unit sent nothing within 15 s of connecting"));
     });
     connect(m_transport, &Transport::disconnected, this, [this](const QString &reason) {
         fail(tr("transport closed: %1").arg(reason));
@@ -227,8 +237,10 @@ void Session::logStats()
         QString s = QStringLiteral(", %1 %2 sent/%3 acked").arg(name).arg(ch.txFrames).arg(ch.acks);
         if (ch.drops)
             s += QStringLiteral("/%1 dropped").arg(ch.drops);
+        const bool video = channel == m_videoChannel;
         s += QStringLiteral(" (%1/%2 waiting%3)").arg(ch.unacked).arg(ch.maxUnacked)
-                 .arg(ch.started ? QString() : QStringLiteral(", stopped"));
+                 .arg(!ch.started ? QStringLiteral(", stopped")
+                      : (video && !ch.focused) ? QStringLiteral(", not shown") : QString());
         ch.txFrames = ch.acks = ch.drops = 0;
         return s;
     };
@@ -373,6 +385,7 @@ void Session::sendMedia(quint8 channel, quint16 id, quint64 timestampUs, const Q
 
 void Session::onData(const QByteArray &data)
 {
+    m_firstMessage.stop();
     // Durable raw-transport trace, but only until the session is running: once
     // projecting this floods the log with every encrypted frame. During the
     // handshake it distinguishes "head unit silent" from "unparseable bytes".
@@ -806,6 +819,8 @@ void Session::onChannel(ChannelInfo &ch, quint8 channel, const Message &msg)
             ch.acks += int(qMax(1u, ack.ack()));
         } else if (id == MEDIA_VIDEO_FOCUS_NOTIFICATION && ch.kind == Kind::Video) {
             onVideoFocus(ch, channel, body);
+        } else if (id == MEDIA_VIDEO_FOCUS_REQUEST && ch.kind == Kind::Video) {
+            onVideoFocusRequest(ch, channel, body);
         } else if (id == MEDIA_UPDATE_UI_CONFIG_REQUEST && ch.kind == Kind::Video) {
             onUiConfigUpdate(ch, channel, body);
         } else {
@@ -1204,20 +1219,91 @@ void Session::onMediaConfig(ChannelInfo &ch, quint8 channel, const QByteArray &b
     }
     log(tr("video config status %1, max unacked %2, preferred index %3")
             .arg(cfg.status()).arg(cfg.max_unacked()).arg(ch.configIndex));
+    // Like the official phone (and F-Auto): START the stream first, then ask
+    // to be shown. A Honda head unit (protocol 1.0) answered a focus request
+    // for a stream that hadn't started with NATIVE and then waited forever.
+    // Frames only go out once the head unit shows us (applyVideoFocus).
+    startVideo(ch, channel);
+    if (m_phase == Phase::Closed)
+        return;
     VideoFocusRequest focus;
     focus.set_mode(FOCUS_PROJECTED);
     send(channel, MEDIA_VIDEO_FOCUS_REQUEST, focus.SerializeAsString());
+}
+
+static bool focusProjected(int mode)
+{
+    return mode == FOCUS_PROJECTED || mode == FOCUS_PROJECTED_NO_INPUT;
+}
+
+static QString focusName(int mode)
+{
+    switch (mode) {
+    case FOCUS_PROJECTED: return QStringLiteral("projected");
+    case FOCUS_NATIVE: return QStringLiteral("native, the car shows its own screen");
+    case FOCUS_NATIVE_TRANSIENT: return QStringLiteral("native transient, a car overlay");
+    case FOCUS_PROJECTED_NO_INPUT: return QStringLiteral("projected without input");
+    default: return QStringLiteral("unknown");
+    }
 }
 
 void Session::onVideoFocus(ChannelInfo &ch, quint8 channel, const QByteArray &body)
 {
     VideoFocusNotification n;
     parse(n, body);
-    log(tr("video focus mode %1").arg(n.mode()));
-    if (n.mode() == FOCUS_PROJECTED || n.mode() == FOCUS_PROJECTED_NO_INPUT)
-        startVideo(ch, channel);
-    else
+    log(tr("video focus mode %1 (%2%3)").arg(n.mode()).arg(focusName(n.mode()))
+            .arg(n.unsolicited() ? QStringLiteral(", unsolicited") : QString()));
+    applyVideoFocus(ch, channel, n.mode());
+}
+
+void Session::onVideoFocusRequest(ChannelInfo &ch, quint8 channel, const QByteArray &body)
+{
+    // Some head units ask the phone to change focus (e.g. the driver tapped
+    // Android Auto on the car's own screen). Comply and confirm, like F-Auto.
+    VideoFocusRequest r;
+    parse(r, body);
+    log(tr("head unit asks for video focus %1 (%2), reason %3")
+            .arg(r.mode()).arg(focusName(r.mode())).arg(r.reason()));
+    VideoFocusNotification n;
+    n.set_mode(focusProjected(r.mode()) ? r.mode() : FOCUS_NATIVE);
+    n.set_unsolicited(false);
+    send(channel, MEDIA_VIDEO_FOCUS_NOTIFICATION, n.SerializeAsString());
+    applyVideoFocus(ch, channel, r.mode());
+}
+
+void Session::applyVideoFocus(ChannelInfo &ch, quint8 channel, int mode)
+{
+    const bool wasFocused = ch.focused;
+    if (focusProjected(mode)) {
+        ch.focused = true;
+        if (!ch.started) {
+            // Back from a full native focus: some head units drop their decoder
+            // while they show their own screen and only build a new one on a
+            // START, so start a fresh stream.
+            startVideo(ch, channel);
+            if (m_phase == Phase::Closed)
+                return;
+        } else if (!m_videoCodecConfig.isEmpty()) {
+            // Same stream: resend the parameter sets, as at connection.
+            sendMedia(channel, MEDIA_CODEC_CONFIG, 0, m_videoCodecConfig, false);
+        }
+        // The head unit's decoder needs an IDR to show anything.
+        m_keyFramePending = true;
+        m_video->requestKeyFrame();
+        if (!wasFocused)
+            emit stateChanged(tr("Projecting %1x%2@%3")
+                                  .arg(ch.videoSize.width()).arg(ch.videoSize.height()).arg(ch.fps));
+    } else if (mode == FOCUS_NATIVE) {
+        // Full native: the car shows its own screen (its home screen, reverse
+        // camera, "exit to car"). Stop the stream so it can tear its decoder
+        // down cleanly; it STARTs again when the car shows us.
+        ch.focused = false;
         stopVideo();
+        emit stateChanged(tr("Connected; the car is showing its own screen"));
+    } else {
+        // Transient native (a brief overlay): keep the stream, stop feeding it.
+        ch.focused = false;
+    }
 }
 
 void Session::onUiConfigUpdate(ChannelInfo &ch, quint8 channel, const QByteArray &body)
@@ -1281,25 +1367,28 @@ void Session::startVideo(ChannelInfo &ch, quint8 channel)
         fail(error);
         return;
     }
-    emit stateChanged(tr("Projecting %1x%2@%3")
-                          .arg(ch.videoSize.width()).arg(ch.videoSize.height()).arg(ch.fps));
 }
 
 void Session::stopVideo()
 {
     m_video->stop();
+    m_videoCodecConfig.clear();
     if (m_videoChannel >= 0) {
         ChannelInfo &ch = m_channels[quint8(m_videoChannel)];
         if (ch.started && m_phase == Phase::Running)
             send(quint8(m_videoChannel), MEDIA_STOP, MediaStop().SerializeAsString());
         ch.started = false;
+        ch.focused = false;
     }
 }
 
 void Session::sendVideoConfig(const QByteArray &spsPps)
 {
-    if (m_videoChannel < 0)
-        return;
+    if (m_videoChannel < 0 || !m_channels[quint8(m_videoChannel)].started)
+        return; // a late one from an encoder we already stopped
+    // Sent as soon as the encoder has it, focused or not: it belongs to the
+    // START, and is resent when the head unit shows us again.
+    m_videoCodecConfig = spsPps;
     sendMedia(quint8(m_videoChannel), MEDIA_CODEC_CONFIG, 0, spsPps, false);
 }
 
@@ -1308,7 +1397,9 @@ void Session::sendVideoFrame(const QByteArray &au, quint64, bool keyFrame)
     if (m_videoChannel < 0)
         return;
     ChannelInfo &ch = m_channels[quint8(m_videoChannel)];
-    if (!ch.started)
+    // Frames only while the head unit shows us: between START and its focus
+    // answer, or under a transient overlay, they're dropped.
+    if (!ch.started || !ch.focused)
         return;
     if (m_keyFramePending && !keyFrame)
         return; // after a drop, wait for the next IDR

@@ -186,6 +186,7 @@ private:
         QSize videoSize;
         QRect contentRect;
         QMargins contentInsets;
+        bool focused = false; // the head unit shows our video (projected focus)
         int fps = 30;
         int density = 160;
         QSize touchSize;
@@ -210,6 +211,8 @@ private:
     void onChannelOpened(ChannelInfo &ch, quint8 channel);
     void onMediaConfig(ChannelInfo &ch, quint8 channel, const QByteArray &body);
     void onVideoFocus(ChannelInfo &ch, quint8 channel, const QByteArray &body);
+    void onVideoFocusRequest(ChannelInfo &ch, quint8 channel, const QByteArray &body);
+    void applyVideoFocus(ChannelInfo &ch, quint8 channel, int mode);
     void onUiConfigUpdate(ChannelInfo &ch, quint8 channel, const QByteArray &body);
     void onInput(const ChannelInfo &ch, const QByteArray &body);
     void onPhoneStatusInput(const QByteArray &body);
@@ -319,6 +322,8 @@ private:
     void logStats();
     void noteUnhandled(const char *what, quint8 channel, quint16 id, int size);
     QTimer m_stats;
+    QTimer m_firstMessage;         // gives up on a head unit that never speaks after connecting
+    QByteArray m_videoCodecConfig; // last SPS/PPS, resent when the head unit shows us again
     int m_rxMsgs = 0;
     qint64 m_lastRxMs = 0;
     QSet<quint32> m_unhandledSeen;
