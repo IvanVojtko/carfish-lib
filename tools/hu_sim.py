@@ -55,6 +55,7 @@ class HeadUnitSim(fake_hu.FakeHeadUnit):
         self.margin_w, self.margin_h = margins
         self.insets = insets  # (left, top, right, bottom) the HU draws over, or None
         self.focus = focus    # how the HU answers VIDEO_FOCUS_REQUEST, see --focus
+        self.bt_known = False # --focus needs-bluetooth: the phone sent its pairing request
         self.touch_w, self.touch_h = touch
         self.aap_major, self.aap_minor = aap_version
         self.scale = scale
@@ -174,6 +175,11 @@ class HeadUnitSim(fake_hu.FakeHeadUnit):
 
         # Now playing on the car's own screens (media playback status).
         r.services.add(id=9).media_playback_service.SetInParent()
+        if self.focus == "needs-bluetooth":
+            bt = r.services.add(id=7)
+            bt.bluetooth_service.car_address = "00:11:22:33:44:55"
+            bt.bluetooth_service.supported_pairing_methods.extend(
+                [pb.BLUETOOTH_PAIRING_NUMERIC_COMPARISON, pb.BLUETOOTH_PAIRING_PIN])
 
         print(f"HU: advertising video {self.w}x{self.h} margins {self.margin_w}x{self.margin_h}, "
               f"touch {self.touch_w}x{self.touch_h}, media audio 48k stereo, cluster nav, now playing")
@@ -284,7 +290,13 @@ class HeadUnitSim(fake_hu.FakeHeadUnit):
         elif mid == 0x8007:  # VIDEO_FOCUS_REQUEST
             started = self.session is not None
             if self.focus == "needs-start" and not started:
-                # Like the Honda (protocol 1.0): no stream yet -> keep our own screen.
+                # No stream yet -> keep our own screen.
+                mode = 2
+            elif self.focus == "needs-bluetooth" and not self.bt_known:
+                # Like factory units that want to know the phone first (Mazda
+                # Connect; suspected for a Honda at protocol 1.0): our own screen
+                # until the phone's Bluetooth pairing request, and no grant of
+                # our own afterwards -- the phone has to ask again.
                 mode = 2
             elif self.focus in ("native-then-grant", "hu-request"):
                 mode = 2
@@ -293,6 +305,11 @@ class HeadUnitSim(fake_hu.FakeHeadUnit):
                 mode = 1
             print(f"HU: VIDEO_FOCUS_REQUEST (stream {'started' if started else 'not started'}) -> mode {mode}")
             self.send(ch, 0x8008, pb.VideoFocusNotification(mode=mode, unsolicited=False).SerializeToString())
+        elif mid == 0x8001 and ch == 7:  # BLUETOOTH_PAIRING_REQUEST
+            req = pb.BluetoothPairingRequest.FromString(body)
+            print(f"HU: BLUETOOTH_PAIRING_REQUEST phone {req.phone_address} method {req.pairing_method}")
+            self.bt_known = True
+            self.send(ch, 0x8002, pb.BluetoothPairingResponse(status=0, already_paired=True).SerializeToString())
         elif mid == 0x8008:  # VIDEO_FOCUS_NOTIFICATION (phone's answer to our request)
             print(f"HU: phone confirms video focus mode {pb.VideoFocusNotification.FromString(body).mode}")
         elif mid == 0x8001 and ch in (1, self.media_audio_channel):  # MEDIA_START
@@ -514,10 +531,12 @@ def main():
     ap.add_argument("--margins", help="override margins WxH, e.g. 878x0")
     ap.add_argument("--touch", help="override touch resolution, e.g. 1920x1080")
     ap.add_argument("--focus", default="grant",
-                    choices=["grant", "needs-start", "native-then-grant", "hu-request"],
+                    choices=["grant", "needs-start", "needs-bluetooth", "native-then-grant", "hu-request"],
                     help="how the HU answers the phone's video focus request: grant (default); "
                          "needs-start (NATIVE until the video stream has STARTed, like a Honda on "
-                         "protocol 1.0); native-then-grant (NATIVE, then unsolicited PROJECTED 3 s "
+                         "protocol 1.0); needs-bluetooth (advertises a Bluetooth service and stays "
+                         "NATIVE until the phone's pairing request; the phone must ask again); "
+                         "native-then-grant (NATIVE, then unsolicited PROJECTED 3 s "
                          "later); hu-request (NATIVE, then the HU sends its own focus request)")
     ap.add_argument("--insets", metavar="L,T,R,B",
                     help="content insets the HU draws over (its own status bar), e.g. 0,60,0,0")

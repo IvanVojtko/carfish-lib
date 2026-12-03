@@ -213,6 +213,8 @@ private:
     void onVideoFocus(ChannelInfo &ch, quint8 channel, const QByteArray &body);
     void onVideoFocusRequest(ChannelInfo &ch, quint8 channel, const QByteArray &body);
     void applyVideoFocus(ChannelInfo &ch, quint8 channel, int mode);
+    void requestVideoFocus(quint8 channel);
+    void retryVideoFocus(const QString &why); // only until the head unit has shown us once
     void onUiConfigUpdate(ChannelInfo &ch, quint8 channel, const QByteArray &body);
     void onInput(const ChannelInfo &ch, const QByteArray &body);
     void onPhoneStatusInput(const QByteArray &body);
@@ -323,6 +325,7 @@ private:
     void noteUnhandled(const char *what, quint8 channel, quint16 id, int size);
     QTimer m_stats;
     QTimer m_firstMessage;         // gives up on a head unit that never speaks after connecting
+    bool m_everProjected = false;  // the head unit has shown us at least once this session
     QByteArray m_videoCodecConfig; // last SPS/PPS, resent when the head unit shows us again
     int m_rxMsgs = 0;
     qint64 m_lastRxMs = 0;

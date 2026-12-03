@@ -117,7 +117,81 @@ private slots:
         QVERIFY(!f.session.sendBluetoothAuthenticationResult(true));
     }
 
+    // A head unit that keeps its own screen until it knows the phone (a Honda at
+    // protocol 1.0 answered NATIVE to the first request and never showed us):
+    // the phone asks for video focus again once the car answers the pairing.
+    void focusAskedAgainAfterPairingResponse()
+    {
+        Fixture f(this, QStringLiteral("DE:AD:BE:EF:00:01"));
+        f.hu.services = [](::aap::ServiceDiscoveryResponse &r) { addBluetooth(r, {2}); };
+        f.start(1, 0);
+        QVERIFY(f.hu.runUntil([&] { return !f.hu.received(1, ::aap::MEDIA_SETUP).isEmpty()
+                                        && !f.hu.received(kBtChannel, ::aap::BLUETOOTH_PAIRING_REQUEST).isEmpty(); }));
+        videoConfig(f);
+        QVERIFY(f.hu.runUntil([&] { return f.hu.received(1, ::aap::MEDIA_VIDEO_FOCUS_REQUEST).size() == 1; }));
+        // Older head units get the stock phone's request: mode and reason both written.
+        ::aap::VideoFocusRequest req;
+        const QByteArray body = f.hu.received(1, ::aap::MEDIA_VIDEO_FOCUS_REQUEST).first().body;
+        QVERIFY(req.ParseFromArray(body.constData(), body.size()));
+        QCOMPARE(req.mode(), int(::aap::FOCUS_PROJECTED));
+        QVERIFY(req.has_reason());
+
+        videoFocus(f, ::aap::FOCUS_NATIVE);
+        f.hu.runUntil([] { return false; });
+        QCOMPARE(f.hu.received(1, ::aap::MEDIA_VIDEO_FOCUS_REQUEST).size(), 1); // no nagging on its own
+
+        ::aap::BluetoothPairingResponse r;
+        r.set_status(0);
+        r.set_already_paired(true);
+        f.hu.send(kBtChannel, ::aap::BLUETOOTH_PAIRING_RESPONSE, r.SerializeAsString());
+        f.hu.runUntil([] { return false; });
+        QCOMPARE(f.hu.received(1, ::aap::MEDIA_VIDEO_FOCUS_REQUEST).size(), 2);
+
+        // Shown now: the stream starts again (NATIVE had stopped it).
+        const int starts = f.hu.received(1, ::aap::MEDIA_START).size();
+        videoFocus(f, ::aap::FOCUS_PROJECTED);
+        f.hu.runUntil([] { return false; });
+        QCOMPARE(f.hu.received(1, ::aap::MEDIA_START).size(), starts + 1);
+    }
+
+    // A car that showed us right away is not asked again.
+    void focusNotAskedAgainOnceShown()
+    {
+        Fixture f(this, QStringLiteral("DE:AD:BE:EF:00:01"));
+        f.hu.services = [](::aap::ServiceDiscoveryResponse &r) { addBluetooth(r, {2}); };
+        f.start(1, 0);
+        QVERIFY(f.hu.runUntil([&] { return !f.hu.received(1, ::aap::MEDIA_SETUP).isEmpty()
+                                        && !f.hu.received(kBtChannel, ::aap::BLUETOOTH_PAIRING_REQUEST).isEmpty(); }));
+        videoConfig(f);
+        QVERIFY(f.hu.runUntil([&] { return f.hu.received(1, ::aap::MEDIA_VIDEO_FOCUS_REQUEST).size() == 1; }));
+        videoFocus(f, ::aap::FOCUS_PROJECTED);
+        ::aap::BluetoothPairingResponse r;
+        r.set_status(0);
+        r.set_already_paired(true);
+        f.hu.send(kBtChannel, ::aap::BLUETOOTH_PAIRING_RESPONSE, r.SerializeAsString());
+        // Later the driver goes to the car's own screen: still not asked.
+        videoFocus(f, ::aap::FOCUS_NATIVE);
+        QTest::qWait(50);
+        f.hu.runUntil([] { return false; });
+        QCOMPARE(f.hu.received(1, ::aap::MEDIA_VIDEO_FOCUS_REQUEST).size(), 1);
+    }
+
+    // Head units >= 1.6 keep the focus request they were verified with (mode only).
+    void modernFocusRequestUnchanged()
+    {
+        Fixture f(this, QStringLiteral("DE:AD:BE:EF:00:01"));
+        f.start(1, 6);
+        QVERIFY(f.hu.runUntil([&] { return !f.hu.received(1, ::aap::MEDIA_SETUP).isEmpty(); }));
+        videoConfig(f);
+        QVERIFY(f.hu.runUntil([&] { return f.hu.received(1, ::aap::MEDIA_VIDEO_FOCUS_REQUEST).size() == 1; }));
+        QCOMPARE(f.hu.received(1, ::aap::MEDIA_VIDEO_FOCUS_REQUEST).first().body, QByteArray::fromHex("1001"));
+    }
+
 private:
+    struct Fixture;
+    static void videoConfig(Fixture &f);
+    static void videoFocus(Fixture &f, int mode);
+
     static void addBluetooth(::aap::ServiceDiscoveryResponse &r, std::initializer_list<int> methods)
     {
         auto *bt = r.add_services();
@@ -159,6 +233,23 @@ private:
     QTemporaryDir m_dir;
     QString m_cert, m_key;
 };
+
+void TestSessionBluetooth::videoConfig(Fixture &f)
+{
+    ::aap::MediaConfig cfg;
+    cfg.set_status(2);
+    cfg.set_max_unacked(30);
+    cfg.add_configuration_indices(0);
+    f.hu.send(1, ::aap::MEDIA_CONFIG, cfg.SerializeAsString());
+}
+
+void TestSessionBluetooth::videoFocus(Fixture &f, int mode)
+{
+    ::aap::VideoFocusNotification n;
+    n.set_mode(mode);
+    n.set_unsolicited(false);
+    f.hu.send(1, ::aap::MEDIA_VIDEO_FOCUS_NOTIFICATION, n.SerializeAsString());
+}
 
 QTEST_GUILESS_MAIN(TestSessionBluetooth)
 #include "test_session_bluetooth.moc"

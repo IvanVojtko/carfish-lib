@@ -928,6 +928,12 @@ void Session::onBluetooth(const ChannelInfo &ch, quint8 channel, const Message &
                      r.already_paired() ? tr(" (already paired)") : QString(),
                      ch.carAddress.isEmpty() ? tr("of unknown address") : ch.carAddress));
         emit bluetoothPairingResponse(ok, r.already_paired(), ch.carAddress);
+        // Some factory head units keep their own screen until they know which
+        // phone this is (Mazda Connect; a Honda answered NATIVE to a request
+        // made before it): ask again now, and once more when a pairing the car
+        // still has to do had time to finish.
+        retryVideoFocus(tr("the car answered the Bluetooth pairing request"));
+        QTimer::singleShot(8000, this, [this] { retryVideoFocus(tr("still on its own screen after 8 s")); });
         break;
     }
     case BLUETOOTH_AUTHENTICATION_DATA: {
@@ -1226,9 +1232,33 @@ void Session::onMediaConfig(ChannelInfo &ch, quint8 channel, const QByteArray &b
     startVideo(ch, channel);
     if (m_phase == Phase::Closed)
         return;
+    requestVideoFocus(channel);
+}
+
+void Session::requestVideoFocus(quint8 channel)
+{
     VideoFocusRequest focus;
     focus.set_mode(FOCUS_PROJECTED);
+    // The stock phone always writes the reason, UNKNOWN (0) when it asks to be
+    // shown. Head units >= 1.6 keep the request the cars were verified with.
+    if (legacyHeadUnit())
+        focus.set_reason(0);
     send(channel, MEDIA_VIDEO_FOCUS_REQUEST, focus.SerializeAsString());
+}
+
+void Session::retryVideoFocus(const QString &why)
+{
+    // A head unit that kept its own screen when we first asked (a Honda at
+    // protocol 1.0 answered NATIVE before it knew which phone this is) is asked
+    // again once what it may have been waiting for has happened. Only until it
+    // has shown us once: after that, native is the driver's choice.
+    if (m_phase != Phase::Running || m_videoChannel < 0 || m_everProjected)
+        return;
+    const ChannelInfo &ch = m_channels[quint8(m_videoChannel)];
+    if (!ch.open || !ch.videoSize.isValid() || ch.focused)
+        return;
+    log(tr("asking the head unit for video focus again (%1)").arg(why));
+    requestVideoFocus(quint8(m_videoChannel));
 }
 
 static bool focusProjected(int mode)
@@ -1276,6 +1306,7 @@ void Session::applyVideoFocus(ChannelInfo &ch, quint8 channel, int mode)
     const bool wasFocused = ch.focused;
     if (focusProjected(mode)) {
         ch.focused = true;
+        m_everProjected = true;
         if (!ch.started) {
             // Back from a full native focus: some head units drop their decoder
             // while they show their own screen and only build a new one on a

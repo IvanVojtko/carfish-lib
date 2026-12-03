@@ -31,7 +31,7 @@ specific to each platform.
 | Instrument-cluster turn-by-turn (modern + legacy messages, lanes, EV forecast) | ✅ |
 | Phone status (in-AA call screen, answer / reject) | ✅ |
 | Media playback status (now playing on the car's own screens) | ✅ |
-| Bluetooth pairing request + BlueZ pairing agent (`BluetoothPairer`) | 🟡 awaiting a car test |
+| Bluetooth pairing request + BlueZ pairing agent (`BluetoothPairer`) | 🟡 request car-verified (Honda); pairing through the agent awaits a car test |
 | USB: AOA start detection + FunctionFS accessory gadget (root helper) | ✅ |
 | Wireless: WPP over BlueZ RFCOMM, WiFi join + routing via connman (root helper) | ✅ |
 | Guidance / system audio, H.265, multi-touch, WPP-over-TCP reconnect | ❌ planned |

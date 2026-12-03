@@ -38,6 +38,16 @@ pairs again only when the phone confirms the passkey over AAP
 (AUTHENTICATION_RESULT). Pairing completes the bring-up. 🟡 Not yet tested with
 carfish-lib.
 
+**Honda** (factory unit on Android 4.0.4, protocol 1.0, USB): the same gate.
+It answered every video focus request with NATIVE and audio focus with LOSS
+until the pairing request arrived; then it answered the request twice
+("accepted", a second later "already paired") and granted video focus on its
+own two seconds after that. A focus request repeated in between was still
+refused. Seen with the phone already paired and connected to the car's
+hands-free. Just after the car starts it can fail several sessions in a row
+(TLS records that don't decrypt, a handshake that stops half way); it settled
+after about two minutes.
+
 **Older head units in general (< 1.6)**: legacy cluster messages only
 (TURN_EVENT / DISTANCE_EVENT), and the stock-phone service discovery request.
 
