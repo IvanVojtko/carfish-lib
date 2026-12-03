@@ -179,6 +179,10 @@ bool writeFile(const QString &path, const QByteArray &data, bool secret, QString
 {
     if (!makeDir(QFileInfo(path).absolutePath(), error))
         return false;
+    // QSaveFile gives its temporary file the permissions of the file it
+    // replaces: tighten a key that was readable by others first.
+    if (secret && QFileInfo::exists(path))
+        QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner);
     const mode_t oldMask = secret ? umask(077) : 0;
     QSaveFile f(path);
     const bool opened = f.open(QIODevice::WriteOnly);
