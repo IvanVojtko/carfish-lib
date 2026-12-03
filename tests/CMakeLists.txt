@@ -17,3 +17,8 @@ target_include_directories(test_session_bluetooth PRIVATE ${CARFISHLIB_PROTO_GEN
 target_link_libraries(test_session_bluetooth carfish::lib PkgConfig::CARFISHLIB_DEPS Qt5::Test)
 set_target_properties(test_session_bluetooth PROPERTIES AUTOMOC ON)
 add_test(NAME session_bluetooth COMMAND test_session_bluetooth)
+
+add_executable(test_credentials test_credentials.cpp)
+target_link_libraries(test_credentials carfish::lib Qt5::Test PkgConfig::CARFISHLIB_DEPS)
+set_target_properties(test_credentials PROPERTIES AUTOMOC ON)
+add_test(NAME credentials COMMAND test_credentials)

@@ -318,8 +318,15 @@ void Session::fail(const QString &reason)
                          .arg(t.channel).arg(t.id, 0, 16).arg(t.size).arg((now - t.ms) / 1000.0, 0, 'f', 1);
         log(QStringLiteral("last messages: ") + parts.join(QStringLiteral(", ")));
     }
+    // Autosail's refusal rule (aap/Session.cpp): an error AUTH_COMPLETE, or the
+    // head unit hanging up mid-handshake once TLS bytes went back and forth.
+    const bool certRefused = m_authRefused || (m_phase == Phase::Handshake && m_tlsStarted);
     stopMedia();
     m_phase = Phase::Closed;
+    if (certRefused) {
+        log(tr("the head unit refused the phone certificate"));
+        emit certificateRefused();
+    }
     emit finished(reason);
 }
 
@@ -420,6 +427,7 @@ void Session::onControl(const Message &msg)
                 return;
             }
             m_encrypt = false;
+            m_tlsStarted = false;
             m_phase = Phase::WaitVersion;
         }
         if (body.size() >= 4) {
@@ -453,6 +461,7 @@ void Session::onControl(const Message &msg)
         break;
     }
     case MSG_ENCAPSULATED_SSL: {
+        m_tlsStarted = true;
         QByteArray out;
         QString error;
         if (!m_cryptor.handshake(body, out, &error)) {
@@ -471,6 +480,7 @@ void Session::onControl(const Message &msg)
         AuthComplete auth;
         parse(auth, body);
         if (auth.status() != STATUS_SUCCESS) {
+            m_authRefused = true;
             fail(tr("head unit rejected authentication (status %1)").arg(auth.status()));
             return;
         }

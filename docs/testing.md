@@ -17,11 +17,18 @@ in-memory transport (TLS with a throwaway `openssl req` certificate; skipped
 without `openssl`), for the Bluetooth channel's message flow. Reuse it for other
 session tests.
 
+`tests/test_credentials.cpp` covers phone identities: a generated certificate
+passes `inspectCredentials()` (v3, RSA-2048, 30 years, key `0600`), PKCS#12 and
+encrypted-PEM imports round trip (and fail with a wrong password or a
+mismatched key), and `IdentityStore` falls back between the imported and the
+generated identity and remembers the one that worked.
+
 ## Head-unit simulators
 
 Both need Python 3 with `protobuf` and `protoc` (the `.proto` files are
 compiled on the fly); TLS uses Python's `ssl`. Give the phone side a throwaway
-self-signed certificate.
+self-signed certificate, or none: the minimal example then generates one in
+its data directory (`~/.local/share/carfish-minimal-phone/identity/`).
 
 **`tools/fake_hu.py`** — a scripted head unit over TCP. It runs the version
 exchange (protocol 1.1, so the older-head-unit path), TLS, discovery of a video
@@ -32,7 +39,7 @@ adds a Bluetooth service and answers the phone's pairing request.
 
 ```sh
 # phone side listening on 5277, e.g. the minimal example:
-build/examples/minimal-phone/carfish-minimal-phone cert.pem key.pem &
+build/examples/minimal-phone/carfish-minimal-phone &       # or: ... cert.pem key.pem
 python3 tools/fake_hu.py --host 127.0.0.1 --port 5277 --frames 120 --res 800x480
 ffplay stream.h264
 ```

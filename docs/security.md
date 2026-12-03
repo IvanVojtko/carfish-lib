@@ -37,21 +37,62 @@ that chain to it.
 * It **never ships, extracts or embeds** Google's (or anyone's) key material.
   Do not submit code, documentation or tests that do.
 * Applications load a PEM certificate chain and private key **the user
-  supplies** (`Session::Config::certPath` / `keyPath`). Whether and how a user
-  obtains credentials a certified head unit accepts is their own legal
-  question.
+  supplies or the application generates** (`Session::Config::certPath` /
+  `keyPath`). Whether and how a user obtains credentials a certified head unit
+  accepts is their own legal question.
 * `carfish::inspectCredentials()` tells the user, before connecting, whether
   the files exist, parse, match each other, are in their validity period and
   whether the certificate is issued by Google's automotive root — one readable
   line instead of a TLS error from the car.
 * Open head units do not verify the phone: OpenAuto / aasdk, Crankshaft, most
   DIY units and the simulators in `tools/`. A self-signed certificate is enough
-  for them:
+  for them, and the library makes one (`include/carfish/credentials.h`):
 
-  ```sh
-  openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=carfish" \
-      -keyout phone-key.pem -out phone-cert.pem
+  ```cpp
+  QString error;
+  carfish::generateSelfSigned(certPath, keyPath, "My phone", &error);
   ```
+
+  RSA-2048, X.509 v3, random 63-bit serial, subject = issuer = `CN=<name>`,
+  valid from a day ago (a phone clock behind the car's) for 30 years, SHA-256
+  signature; the key file is written `0600`, new directories `0700`.
+
+## Importing an identity
+
+`carfish::importCredentials(source, sourceKey, password, certPath, keyPath)`
+takes what the user has and writes the plain PEM pair the session loads:
+
+* a **PKCS#12** bundle (`.p12` / `.pfx`, by suffix) with its password — key,
+  leaf and chain;
+* **PEM**: certificate (+ chain) in `source`, key in `sourceKey` or in the same
+  file when `sourceKey` is empty; an encrypted key takes the password.
+
+It refuses a key that does not match the certificate and an expired
+certificate. The key is written out unencrypted (`0600`), as `Cryptor` reads it
+without a passphrase. OpenSSL 3 and later cannot read old RC2-encrypted PKCS#12
+files without the legacy provider; re-export those with a current OpenSSL.
+
+## Falling back between identities
+
+`carfish::IdentityStore` (`include/carfish/identitystore.h`) keeps the
+generated identity (`dir/identity/`) and at most one imported one
+(`dir/identity-imported/`) in a directory the application owns, and hands out
+the paths of the current one. An imported identity is tried first — it is there
+because the generated one was refused — unless the generated one is the one
+that last worked.
+
+`Session::certificateRefused()` fires (just before `finished()`) when the head
+unit
+
+* answers AUTH_COMPLETE with an error status (e.g. −3), or
+* hangs up during the TLS handshake after TLS bytes were exchanged, which is
+  how certified head units react to a certificate Google did not sign.
+
+The application then calls `IdentityStore::refused()`, which switches to the
+other identity for the next connection, and `worked()` once a session reaches
+the car (`Session::reachedCar()`), which persists the choice in
+`dir/identity-choice`. With only the generated identity, `refused()` changes
+nothing: the user has to import one the head unit accepts.
 
 ## The root helper
 
