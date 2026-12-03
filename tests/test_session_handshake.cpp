@@ -129,6 +129,95 @@ private slots:
         QVERIFY2(reason.contains(QStringLiteral("(channel 0, 31 B, TLS alert 150303001a")), qPrintable(reason));
     }
 
+    // --- when a failed session blames the certificate ------------------------
+
+    // The head unit goes quiet after TLS bytes went both ways and the session
+    // gives up: that says nothing about the certificate.
+    void givingUpOnAQuietHandshakeIsNotARefusal()
+    {
+        Fixture f(this, 100);
+        QSignalSpy finished(&f.session, &Session::finished);
+        QSignalSpy refused(&f.session, &Session::certificateRefused);
+        f.startTls();
+        QVERIFY(finished.wait(2000));
+        QCOMPARE(refused.count(), 0);
+    }
+
+    // It hangs up at that point: the refusal rule ported from Autosail.
+    void hangUpDuringTlsIsARefusal()
+    {
+        Fixture f(this, 15000);
+        QSignalSpy finished(&f.session, &Session::finished);
+        QSignalSpy refused(&f.session, &Session::certificateRefused);
+        f.startTls();
+        f.transport.hangUp();
+        QCOMPARE(finished.count(), 1);
+        QCOMPARE(refused.count(), 1);
+    }
+
+    void hangUpBeforeTlsOrWhileRunningIsNotARefusal()
+    {
+        {
+            Fixture f(this, 15000);
+            QSignalSpy refused(&f.session, &Session::certificateRefused);
+            f.session.start();
+            f.transport.hangUp();
+            QCOMPARE(refused.count(), 0);
+        }
+        Fixture f(this, 15000);
+        QSignalSpy finished(&f.session, &Session::finished);
+        QSignalSpy refused(&f.session, &Session::certificateRefused);
+        f.session.start();
+        f.hu.begin(1, 6);
+        QVERIFY(f.hu.runUntil([&] { return f.hu.channelOpened(1); }));
+        f.transport.hangUp();
+        QCOMPARE(finished.count(), 1);
+        QCOMPARE(refused.count(), 0);
+    }
+
+    void errorAuthCompleteIsARefusal()
+    {
+        Fixture f(this, 15000);
+        QSignalSpy refused(&f.session, &Session::certificateRefused);
+        f.startTls();
+        ::aap::AuthComplete auth;
+        auth.set_status(-3);
+        f.hu.send(0, ::aap::MSG_AUTH_COMPLETE, auth.SerializeAsString());
+        QCOMPARE(refused.count(), 1);
+    }
+
+    // A fatal TLS alert in answer to our certificate: only the ones about the
+    // certificate count.
+    void tlsAlert_data()
+    {
+        QTest::addColumn<int>("alert");
+        QTest::addColumn<bool>("refusal");
+        QTest::newRow("bad_certificate") << 42 << true;
+        QTest::newRow("certificate_expired") << 45 << true;
+        QTest::newRow("certificate_unknown") << 46 << true;
+        QTest::newRow("unknown_ca") << 48 << true;
+        QTest::newRow("access_denied") << 49 << true;
+        QTest::newRow("handshake_failure") << 40 << false;
+        QTest::newRow("internal_error") << 80 << false;
+    }
+    void tlsAlert()
+    {
+        QFETCH(int, alert);
+        QFETCH(bool, refusal);
+        Fixture f(this, 15000);
+        QSignalSpy finished(&f.session, &Session::finished);
+        QSignalSpy refused(&f.session, &Session::certificateRefused);
+        f.startTls();
+        QByteArray record = QByteArray::fromHex("1503030002"); // alert, TLS 1.2, 2 bytes
+        record.append(char(2));                                 // fatal
+        record.append(char(alert));
+        f.hu.send(0, ::aap::MSG_ENCAPSULATED_SSL, record);
+        QCOMPARE(finished.count(), 1);
+        QVERIFY2(finished.first().first().toString().contains(QStringLiteral("alert")),
+                 qPrintable(finished.first().first().toString()));
+        QCOMPARE(refused.count(), refusal ? 1 : 0);
+    }
+
 private:
     struct Fixture {
         Fixture(TestSessionHandshake *t, int timeoutMs)
@@ -144,6 +233,16 @@ private:
             c.bluetoothPairing = false;
             c.handshakeTimeoutMs = timeoutMs;
             return c;
+        }
+        // Up to the point where TLS bytes went both ways: the head unit's
+        // ClientHello is in, the phone's ServerHello and certificate are
+        // written and left unanswered.
+        void startTls()
+        {
+            session.start();
+            hu.begin(1, 0);
+            QVERIFY(hu.step()); // the version response -> ClientHello
+            QVERIFY(!transport.written.isEmpty());
         }
         LoopbackTransport transport;
         Session session;

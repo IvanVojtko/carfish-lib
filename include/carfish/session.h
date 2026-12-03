@@ -122,10 +122,12 @@ signals:
     void logMessage(const QString &line);
     void finished(const QString &reason);
     // The head unit refused the phone's certificate: it answered AUTH_COMPLETE
-    // with an error status, or hung up during the TLS handshake after TLS
-    // bytes were exchanged (what certified head units do with a certificate
-    // Google did not sign). Emitted just before finished(); an application
-    // with more than one identity tries the next one (IdentityStore::refused()).
+    // with an error status, sent a TLS alert about the certificate, or hung up
+    // during the TLS handshake after TLS bytes were exchanged (what certified
+    // head units do with a certificate Google did not sign). A handshake the
+    // session gives up on itself (Config::handshakeTimeoutMs) is not a
+    // refusal. Emitted just before finished(); an application with more than
+    // one identity tries the next one (IdentityStore::refused()).
     void certificateRefused();
 
     // Touch on the projected screen, in video frame pixels (inside the
@@ -344,6 +346,8 @@ private:
     bool m_carSeen = false;
     bool m_tlsStarted = false;   // the head unit sent TLS bytes in this handshake
     bool m_authRefused = false;  // AUTH_COMPLETE carried an error status
+    bool m_certAlert = false;    // the TLS handshake ended on the head unit's alert about our certificate
+    bool m_peerHungUp = false;   // the transport closed under us (not our own giving up)
 };
 
 } // namespace carfish

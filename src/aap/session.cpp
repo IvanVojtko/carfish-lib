@@ -221,6 +221,7 @@ Session::Session(Transport *transport, const Config &config, VideoStream *video,
                  .arg(step).arg(m_config.handshakeTimeoutMs / 1000.0, 0, 'g', 3));
     });
     connect(m_transport, &Transport::disconnected, this, [this](const QString &reason) {
+        m_peerHungUp = true;
         fail(tr("transport closed: %1").arg(reason));
     });
 
@@ -348,11 +349,17 @@ void Session::fail(const QString &reason)
     }
     // Autosail's refusal rule (aap/Session.cpp): an error AUTH_COMPLETE, or the
     // head unit hanging up mid-handshake once TLS bytes went back and forth.
-    const bool certRefused = m_authRefused || (m_phase == Phase::Handshake && m_tlsStarted);
+    // Only a hang-up counts, or a TLS alert that names the certificate: a
+    // handshake we give up on ourselves (a Honda that goes quiet half way with
+    // a certificate it accepts a minute later) says nothing about it.
+    const bool hungUp = m_peerHungUp && m_phase == Phase::Handshake && m_tlsStarted;
+    const bool certRefused = m_authRefused || m_certAlert || hungUp;
     stopMedia();
     m_phase = Phase::Closed;
     if (certRefused) {
-        log(tr("the head unit refused the phone certificate"));
+        log(hungUp && !m_authRefused && !m_certAlert
+                ? tr("the head unit hung up during the TLS handshake: it most likely refused the phone certificate")
+                : tr("the head unit refused the phone certificate"));
         emit certificateRefused();
     }
     emit finished(reason);
@@ -459,6 +466,19 @@ void Session::onMessage(const Message &msg)
     onChannel(it.value(), msg.channel, msg);
 }
 
+// Whether a failed TLS handshake ended on the peer's alert about our
+// certificate (OpenSSL: "sslv3 alert bad certificate", "tlsv1 alert unknown
+// ca", ... certificate expired / revoked / unknown / unsupported, "tlsv1 alert
+// access denied"). Other alerts, e.g. handshake failure, are about the
+// handshake, not the identity.
+static bool isCertificateAlert(const QString &error)
+{
+    if (!error.contains(QLatin1String(" alert ")))
+        return false;
+    return error.contains(QLatin1String("certificate")) || error.contains(QLatin1String("unknown ca"))
+        || error.contains(QLatin1String("access denied"));
+}
+
 void Session::onControl(const Message &msg)
 {
     const QByteArray body = msg.body();
@@ -485,6 +505,7 @@ void Session::onControl(const Message &msg)
             }
             m_encrypt = false;
             m_tlsStarted = false;
+            m_certAlert = false;
             m_phase = Phase::WaitVersion;
         }
         if (body.size() >= 4) {
@@ -529,6 +550,7 @@ void Session::onControl(const Message &msg)
         QByteArray out;
         QString error;
         if (!m_cryptor.handshake(body, out, &error)) {
+            m_certAlert = isCertificateAlert(error);
             fail(error);
             return;
         }

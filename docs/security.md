@@ -84,9 +84,18 @@ that last worked.
 `Session::certificateRefused()` fires (just before `finished()`) when the head
 unit
 
-* answers AUTH_COMPLETE with an error status (e.g. −3), or
+* answers AUTH_COMPLETE with an error status (e.g. −3),
+* ends the TLS handshake with an alert about the certificate (bad certificate,
+  unknown CA, expired, access denied, ...), or
 * hangs up during the TLS handshake after TLS bytes were exchanged, which is
   how certified head units react to a certificate Google did not sign.
+
+Only the head unit closing the link counts as hanging up. A handshake the
+session gives up on itself is not a refusal: a Honda went quiet half way
+through the handshake with a certificate it accepted a minute later, and
+`Config::handshakeTimeoutMs` ends that session with nothing said about the
+certificate. A cable pulled in the middle of the handshake still looks like a
+hang-up.
 
 The application then calls `IdentityStore::refused()`, which switches to the
 other identity for the next connection, and `worked()` once a session reaches

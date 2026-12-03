@@ -31,6 +31,8 @@ public:
     void write(const QByteArray &data) override { written.append(data); }
     QString describe() const override { return QStringLiteral("loopback"); }
     void deliver(const QByteArray &data) { emit dataReceived(data); }
+    // The head unit closes the link.
+    void hangUp() { emit disconnected(QStringLiteral("closed by the head unit")); }
     QByteArray written;
 };
 
