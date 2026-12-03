@@ -228,9 +228,13 @@ never granting video focus, until they have the phone's address.
   method listed. Without an address nothing is sent. `Config::bluetoothPairing =
   false` leaves the channel closed.
 * The car answers with PAIRING_RESPONSE (`bluetoothPairingResponse(ok,
-  alreadyPaired, carAddress)`). The phone then connects (both know each other),
-  forgets a stale key and pairs (the phone is paired but the car is not), or
-  discovers and pairs with the car — what `BluetoothPairer` does through BlueZ.
+  alreadyPaired, carAddress)`). The phone then connects when it has a pairing
+  with the car, else discovers and pairs with it — what `BluetoothPairer` does
+  through BlueZ. It forgets a pairing only when connecting fails for a missing
+  key, never because the response lacks `already_paired`: a Honda (protocol
+  1.0) answers twice, without the flag and a second later with it, about a
+  phone that is paired and connected. A repeated response for the same car
+  does not restart what the first one began.
 * While pairing, the car sends the passkey or PIN it shows (six digits,
   `%06u`) in AUTHENTICATION_DATA (`bluetoothAuthenticationData()`) and waits:
   the phone compares it with its own pairing's and answers AUTHENTICATION_RESULT

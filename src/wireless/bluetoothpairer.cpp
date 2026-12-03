@@ -182,10 +182,19 @@ bool BluetoothPairer::registerAgent()
 
 void BluetoothPairer::pairingResponse(bool ok, bool alreadyPaired, const QString &carAddress)
 {
+    const QString car = bluetoothAddressText(carAddress);
+    // Some cars answer twice (a Honda: "accepted", then "already paired" a
+    // second later). Carry on with what the first answer started; starting
+    // over would cancel a pairing or a connection that is under way.
+    if (ok && !car.isEmpty() && car == m_car && (m_busy || m_connected)) {
+        m_carSaysPaired = alreadyPaired;
+        return;
+    }
     reset();
     if (!ok)
         return;
-    m_car = bluetoothAddressText(carAddress);
+    m_car = car;
+    m_carSaysPaired = alreadyPaired;
     if (m_car.isEmpty()) {
         emit log(QStringLiteral("car bluetooth: the car didn't give its address; pair it in the car's Bluetooth menu"));
         return;
@@ -199,9 +208,8 @@ void BluetoothPairer::pairingResponse(bool ok, bool alreadyPaired, const QString
         emit log(QStringLiteral("car bluetooth: Bluetooth is off; turn it on for calls through the car"));
         return;
     }
-    switch (pairingStep(deviceProperty(QStringLiteral("Paired")).toBool(), alreadyPaired)) {
+    switch (pairingStep(deviceProperty(QStringLiteral("Paired")).toBool())) {
     case PairingStep::Connect: connectCar(); break;
-    case PairingStep::RemoveAndPair: removeAndPair(); break;
     case PairingStep::Pair: pair(); break;
     }
 }
@@ -223,6 +231,9 @@ void BluetoothPairer::reset()
     m_ask = Ask::None;
     m_authData.clear();
     m_car.clear();
+    m_busy = false;
+    m_connected = false;
+    m_carSaysPaired = false;
 }
 
 void BluetoothPairer::stopDiscovery()
@@ -236,7 +247,8 @@ void BluetoothPairer::stopDiscovery()
 void BluetoothPairer::connectCar()
 {
     if (deviceProperty(QStringLiteral("Connected")).toBool()) {
-        emit log(QStringLiteral("car bluetooth: connected to the car"));
+        m_connected = true;
+        emit log(QStringLiteral("car bluetooth: already connected to the car"));
         emit carConnected(m_car);
         return;
     }
@@ -244,24 +256,31 @@ void BluetoothPairer::connectCar()
     const QDBusMessage m = QDBusMessage::createMethodCall(kBluez, devicePath(), kDevice, QStringLiteral("Connect"));
     auto *w = new QDBusPendingCallWatcher(bus().asyncCall(m, 30000), this);
     const int generation = m_generation;
+    m_busy = true;
     connect(w, &QDBusPendingCallWatcher::finished, this, [this, w, generation] {
         w->deleteLater();
         if (generation != m_generation)
             return;
+        m_busy = false;
         const QDBusPendingReply<> r = *w;
         if (!r.isError()) {
+            m_connected = true;
             emit log(QStringLiteral("car bluetooth: connected to the car"));
             emit carConnected(m_car);
         } else if (r.error().message().contains(QLatin1String("key-missing"))) {
+            // The one case where the old pairing is known to be dead.
             emit log(QStringLiteral("car bluetooth: the car has lost this phone's key; pairing again"));
             removeAndPair();
         } else {
             // Some profiles connect even when Connect reports an error.
-            const bool connected = deviceProperty(QStringLiteral("Connected")).toBool();
+            m_connected = deviceProperty(QStringLiteral("Connected")).toBool();
             emit log(QStringLiteral("car bluetooth: connecting: %1%2")
-                         .arg(r.error().message(), connected ? QStringLiteral(" (connected anyway)") : QString()));
-            if (connected)
+                         .arg(r.error().message(), m_connected ? QStringLiteral(" (connected anyway)") : QString()));
+            if (m_connected)
                 emit carConnected(m_car);
+            else if (!m_carSaysPaired)
+                emit log(QStringLiteral("car bluetooth: the car doesn't list this phone as paired; if calls don't "
+                                        "come through, forget the car in the phone's Bluetooth settings and pair again"));
         }
     });
 }
@@ -295,6 +314,7 @@ void BluetoothPairer::pair()
         return;
     }
     emit log(QStringLiteral("car bluetooth: looking for the car"));
+    m_busy = true;
     m_discovering = true;
     m_waited = 0;
     m_discoveryTimer.start();
@@ -310,6 +330,7 @@ void BluetoothPairer::onDiscoveryTick()
     } else if (++m_waited >= kDiscoverySec) {
         m_discoveryTimer.stop();
         stopDiscovery();
+        m_busy = false;
         emit log(QStringLiteral("car bluetooth: the car didn't show up in %1 s; pair it in the car's Bluetooth menu")
                      .arg(kDiscoverySec));
     }
@@ -321,10 +342,12 @@ void BluetoothPairer::startPairing()
     const QDBusMessage m = QDBusMessage::createMethodCall(kBluez, devicePath(), kDevice, QStringLiteral("Pair"));
     auto *w = new QDBusPendingCallWatcher(bus().asyncCall(m, kPairTimeoutMs), this);
     const int generation = m_generation;
+    m_busy = true;
     connect(w, &QDBusPendingCallWatcher::finished, this, [this, w, generation] {
         w->deleteLater();
         if (generation != m_generation)
             return;
+        m_busy = false;
         const QDBusPendingReply<> r = *w;
         if (r.isError()) {
             emit log(QStringLiteral("car bluetooth: pairing failed: %1").arg(r.error().message()));

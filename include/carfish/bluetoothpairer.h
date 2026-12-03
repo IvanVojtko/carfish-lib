@@ -14,9 +14,11 @@ class Session;
 // through BlueZ (ported from Autosail's CarBluetooth).
 //
 // The session sends the phone's address on the car's Bluetooth channel and the
-// car answers "accepted", maybe "already paired". Then the phone, as Android
-// does, connects to the car (both know each other) or pairs with it (forgetting
-// a stale key first). While pairing, the car sends the passkey it shows over
+// car answers "accepted", maybe "already paired". Then the phone connects to
+// the car when it has a pairing with it, else pairs. A pairing the phone has
+// is forgotten only when connecting shows the car lost the key, never on the
+// car's answer alone (a Honda says "not paired" first about a phone it knows).
+// While pairing, the car sends the passkey it shows over
 // Android Auto; BluetoothPairer compares it with the one BlueZ asks to confirm
 // and tells the car the result, and the car completes its side only then.
 // Without that, a car that dropped the phone's key (a Mazda Connect unit
@@ -93,6 +95,9 @@ private:
     QMetaObject::Connection m_conns[4];
     QString m_adapter;
     QString m_car;           // the car's address, upper case
+    bool m_carSaysPaired = false; // "already paired" in the car's latest answer
+    bool m_busy = false;     // looking for the car, pairing or connecting
+    bool m_connected = false; // the car's Bluetooth is connected (reported once per car)
     bool m_agentRegistered = false;
     bool m_discovering = false;
     int m_waited = 0;

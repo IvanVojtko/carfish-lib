@@ -110,18 +110,20 @@ inline QString bluezDevicePath(const QString &adapterPath, const QString &addres
     return adapterPath + QStringLiteral("/dev_") + bluetoothAddressText(address).replace(QLatin1Char(':'), QLatin1Char('_'));
 }
 
-// What the phone does after the car's pairing response, as Android does.
+// What the phone does after the car's pairing response.
 enum class PairingStep {
-    Connect,       // both sides know each other: connect HFP/A2DP
-    RemoveAndPair, // the phone has a key the car lost: forget it and pair afresh
-    Pair,          // the phone doesn't know the car: discover it and pair
+    Connect, // the phone has a pairing with the car: connect HFP/A2DP
+    Pair,    // the phone doesn't know the car: discover it and pair
 };
 
-inline PairingStep pairingStep(bool phoneHasPairing, bool carSaysAlreadyPaired)
+// The response's "already paired" flag does not decide this. A Honda (protocol
+// 1.0) answers twice, first without the flag and a second later with it, while
+// the phone is paired and connected: forgetting the pairing on the car's word
+// would throw away one that works. A key the car really lost shows when
+// connecting fails, and BluetoothPairer pairs afresh then.
+inline PairingStep pairingStep(bool phoneHasPairing)
 {
-    if (phoneHasPairing && carSaysAlreadyPaired)
-        return PairingStep::Connect;
-    return phoneHasPairing ? PairingStep::RemoveAndPair : PairingStep::Pair;
+    return phoneHasPairing ? PairingStep::Connect : PairingStep::Pair;
 }
 
 } // namespace carfish

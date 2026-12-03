@@ -55,10 +55,10 @@ private slots:
 
     void nextStep()
     {
-        QCOMPARE(pairingStep(true, true), PairingStep::Connect);
-        QCOMPARE(pairingStep(true, false), PairingStep::RemoveAndPair); // the car lost its key
-        QCOMPARE(pairingStep(false, true), PairingStep::Pair);
-        QCOMPARE(pairingStep(false, false), PairingStep::Pair);
+        // An existing pairing is connected, never forgotten on the car's word:
+        // a Honda's first answer says "not paired" about a phone it is talking to.
+        QCOMPARE(pairingStep(true), PairingStep::Connect);
+        QCOMPARE(pairingStep(false), PairingStep::Pair);
     }
 };
 
