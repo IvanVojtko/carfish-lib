@@ -132,6 +132,10 @@ bool Framer::feed(const QByteArray &data, const std::function<void(const Message
             QByteArray plain;
             if (!m_decrypt || !m_decrypt(frame, plain)) {
                 qCWarning(lcFramer) << "decryption failed on channel" << channel;
+                m_badFrame.channel = channel;
+                m_badFrame.flags = flags;
+                m_badFrame.size = frame.size();
+                m_badFrame.head = frame.left(8);
                 return false;
             }
             frame = plain;

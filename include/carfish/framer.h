@@ -69,7 +69,18 @@ public:
     // message. Returns false on a fatal protocol error.
     bool feed(const QByteArray &data, const std::function<void(const Message &)> &onMessage);
 
+    // The frame feed() gave up on: its channel, flags, size and first bytes
+    // (of an encrypted frame that is the TLS record header, still in clear).
+    struct BadFrame {
+        quint8 channel = 0;
+        quint8 flags = 0;
+        int size = 0;
+        QByteArray head;
+    };
+    const BadFrame &badFrame() const { return m_badFrame; }
+
 private:
+    BadFrame m_badFrame;
     struct Partial {
         bool control = false;
         bool encrypted = false;

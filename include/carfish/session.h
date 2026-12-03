@@ -57,6 +57,10 @@ public:
         // See bluetoothPairingResponse() and BluetoothPairer.
         bool bluetoothPairing = true;
         QString bluetoothAddress;
+        // Give up when the head unit, having started the handshake, sends
+        // nothing for this long before the channels are open (0 = wait for
+        // ever). A healthy head unit takes well under a second per step.
+        int handshakeTimeoutMs = 15000;
     };
 
     enum TouchAction { TouchDown, TouchUp, TouchMove };
@@ -325,6 +329,7 @@ private:
     void noteUnhandled(const char *what, quint8 channel, quint16 id, int size);
     QTimer m_stats;
     QTimer m_firstMessage;         // gives up on a head unit that never speaks after connecting
+    QTimer m_handshakeStall;       // gives up on one that goes quiet in the middle of the handshake
     bool m_everProjected = false;  // the head unit has shown us at least once this session
     QByteArray m_videoCodecConfig; // last SPS/PPS, resent when the head unit shows us again
     int m_rxMsgs = 0;

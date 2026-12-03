@@ -204,6 +204,22 @@ Session::Session(Transport *transport, const Config &config, VideoStream *video,
         if (m_phase == Phase::WaitVersion)
             fail(tr("head unit sent nothing within 15 s of connecting"));
     });
+    // Nor may it go quiet half way: a Honda stopped after its TLS ClientHello
+    // and the session sat there for over a minute until the user restarted it.
+    m_handshakeStall.setSingleShot(true);
+    connect(&m_handshakeStall, &QTimer::timeout, this, [this] {
+        QString step;
+        switch (m_phase) {
+        case Phase::WaitVersion: step = tr("the version exchange"); break;
+        case Phase::Handshake: step = tr("the TLS handshake"); break;
+        case Phase::WaitAuth: step = tr("authentication"); break;
+        case Phase::Discovery: step = tr("service discovery"); break;
+        case Phase::Running:
+        case Phase::Closed: return;
+        }
+        fail(tr("head unit went quiet during %1 (nothing for %2 s)")
+                 .arg(step).arg(m_config.handshakeTimeoutMs / 1000.0, 0, 'g', 3));
+    });
     connect(m_transport, &Transport::disconnected, this, [this](const QString &reason) {
         fail(tr("transport closed: %1").arg(reason));
     });
@@ -383,6 +399,21 @@ void Session::sendMedia(quint8 channel, quint16 id, quint64 timestampUs, const Q
 
 // ---------------------------------------------------------------- receiving
 
+// What kind of TLS record an encrypted frame starts with (the record header
+// is not encrypted).
+static QString tlsRecordName(const QByteArray &head)
+{
+    if (head.size() < 5 || uchar(head[1]) != 3)
+        return QStringLiteral("not a TLS record");
+    switch (uchar(head[0])) {
+    case 0x14: return QStringLiteral("TLS change-cipher-spec");
+    case 0x15: return QStringLiteral("TLS alert");
+    case 0x16: return QStringLiteral("TLS handshake");
+    case 0x17: return QStringLiteral("TLS application data");
+    default: return QStringLiteral("not a TLS record");
+    }
+}
+
 void Session::onData(const QByteArray &data)
 {
     m_firstMessage.stop();
@@ -392,8 +423,21 @@ void Session::onData(const QByteArray &data)
     if (m_phase != Phase::Running)
         log(tr("transport rx %1 B: %2").arg(data.size())
                 .arg(QString::fromLatin1(data.left(16).toHex())));
-    if (!m_framer.feed(data, [this](const Message &m) { onMessage(m); }))
-        fail(QStringLiteral("framing error"));
+    if (!m_framer.feed(data, [this](const Message &m) { onMessage(m); })) {
+        // The only way feed() fails: an encrypted frame that doesn't decrypt.
+        // Say which and why, a head unit closing TLS on purpose is a different
+        // problem from a record that got lost or damaged on the way.
+        const Framer::BadFrame &f = m_framer.badFrame();
+        fail(tr("can't decrypt a message from the head unit (channel %1, %2 B, %3 %4): %5")
+                 .arg(f.channel).arg(f.size).arg(tlsRecordName(f.head), QString::fromLatin1(f.head.toHex()),
+                                                 m_cryptor.lastError()));
+    }
+    // Any message keeps the handshake alive; once the channels are open the
+    // head unit may be silent for as long as it likes.
+    if (m_phase == Phase::Running || m_phase == Phase::Closed || m_config.handshakeTimeoutMs <= 0)
+        m_handshakeStall.stop();
+    else
+        m_handshakeStall.start(m_config.handshakeTimeoutMs);
 }
 
 void Session::onMessage(const Message &msg)
@@ -474,6 +518,13 @@ void Session::onControl(const Message &msg)
         break;
     }
     case MSG_ENCAPSULATED_SSL: {
+        if (m_phase == Phase::WaitVersion) {
+            // The head unit is carrying on a handshake this session never saw
+            // the start of (a Honda did after a failed attempt, then stalled).
+            // Without its version we can't answer it properly: start afresh.
+            fail(tr("head unit started TLS without asking for the protocol version first"));
+            return;
+        }
         m_tlsStarted = true;
         QByteArray out;
         QString error;

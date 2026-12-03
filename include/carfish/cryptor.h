@@ -39,6 +39,9 @@ public:
 
     bool encrypt(const QByteArray &plain, QByteArray &cipher);
     bool decrypt(const QByteArray &cipher, QByteArray &plain);
+    // Why the last decrypt() failed, in words for the log: the peer closing
+    // the TLS session reads differently from a record that doesn't verify.
+    QString lastError() const { return m_lastError; }
 
 private:
     QByteArray drainWrite();
@@ -47,6 +50,7 @@ private:
     SSL *m_ssl = nullptr;
     BIO *m_rbio = nullptr; // network -> ssl
     BIO *m_wbio = nullptr; // ssl -> network
+    QString m_lastError;
 };
 
 } // namespace carfish

@@ -145,8 +145,13 @@ bool Cryptor::encrypt(const QByteArray &plain, QByteArray &cipher)
 
 bool Cryptor::decrypt(const QByteArray &cipher, QByteArray &plain)
 {
-    if (!isEstablished())
+    m_lastError.clear();
+    if (!isEstablished()) {
+        m_lastError = QStringLiteral("the TLS handshake hasn't finished");
         return false;
+    }
+    // SSL_get_error() reads the thread's error queue: start from an empty one.
+    ERR_clear_error();
     BIO_write(m_rbio, cipher.constData(), cipher.size());
     plain.clear();
     char buf[16384];
@@ -159,7 +164,14 @@ bool Cryptor::decrypt(const QByteArray &cipher, QByteArray &plain)
         const int e = SSL_get_error(m_ssl, n);
         if (e == SSL_ERROR_WANT_READ)
             return true;
-        qCWarning(lcTls) << "SSL_read:" << sslErrors();
+        const QString detail = sslErrors();
+        if (e == SSL_ERROR_ZERO_RETURN)
+            m_lastError = QStringLiteral("the head unit closed the TLS session (close_notify)");
+        else if (!detail.isEmpty())
+            m_lastError = detail;
+        else
+            m_lastError = QStringLiteral("OpenSSL error %1").arg(e);
+        qCWarning(lcTls) << "SSL_read:" << m_lastError;
         return false;
     }
 }

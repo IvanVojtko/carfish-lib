@@ -79,6 +79,17 @@ VERSION_REQUEST after a few seconds. Answering on the old encrypted link only
 earns an "unexpected message" (0x00FF), so the session resets TLS and runs the
 handshake again (at most twice; a restart while running ends the session).
 
+### A handshake that stops
+
+The session ends itself, so the application can reconnect, when the head unit
+
+* sends nothing within 15 s of the transport connecting;
+* having started, sends nothing for `Config::handshakeTimeoutMs` (15 s) before
+  the channels are open — a Honda stopped after its TLS ClientHello and stayed
+  silent for over a minute;
+* sends TLS records without a VERSION_REQUEST first: it is continuing a
+  handshake this session never saw the start of.
+
 ## Service discovery
 
 `ServiceDiscoveryResponse` carries `1 repeated Service`, the car's make, model,

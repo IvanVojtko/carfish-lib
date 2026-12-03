@@ -68,6 +68,20 @@ public:
         send(0, ::aap::MSG_VERSION_REQUEST, v);
     }
 
+    // A head unit that skips the version request and goes straight to TLS.
+    void beginWithTls() { tls(QByteArray()); }
+    // A frame exactly as given: channel, flags and payload, nothing encrypted.
+    void sendRawFrame(quint8 channel, quint8 flags, const QByteArray &payload)
+    {
+        QByteArray f;
+        f.append(char(channel));
+        f.append(char(flags));
+        f.append(char(payload.size() >> 8));
+        f.append(char(payload.size() & 0xff));
+        f.append(payload);
+        m_t->deliver(f);
+    }
+
     void send(quint8 channel, quint16 id, const QByteArray &body, bool control = false)
     {
         Message m;
@@ -104,6 +118,9 @@ public:
     }
 
     bool channelOpened(quint8 channel) const { return m_opened.contains(channel); }
+    // TLS is up and AUTH_COMPLETE has gone out: the phone's next message is its
+    // service discovery request.
+    bool encrypting() const { return m_encrypted; }
     QVector<Received> received(quint8 channel, quint16 id) const
     {
         QVector<Received> out;

@@ -90,6 +90,7 @@ cfg.deviceName = "My OS";
 cfg.manufacturerModel = "Vendor Model";   // older head units (< 1.6); "" = /etc/hw-release
 cfg.icon = QImage(":/icon.png");          // older head units; sent as 32/64/128 px PNG
 cfg.bluetoothAddress = "";            // "" = BlueZ's adapter address; bluetoothPairing = false to skip
+cfg.handshakeTimeoutMs = 15000;       // give up on a head unit that goes quiet mid-handshake; 0 = never
 
 auto *session = new carfish::Session(transport, cfg, new MyVideo, new MyAudio, this);
 session->setBatteryCapacityKwh(settings.batteryKwh);   // EV cluster forecast, optional

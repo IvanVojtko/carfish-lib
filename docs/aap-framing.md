@@ -77,4 +77,8 @@ Over TCP these rules are harmless.
 
 On a framing error the stock phone sends message id `0xFFFF` on channel 0 and
 drops the link. Head units report problems with id `0x00FF` ("unexpected
-message"). A decryption failure is fatal for the session.
+message"). A decryption failure is fatal for the session; its reason names the
+channel, the frame size, the kind of TLS record (its header travels in clear:
+an alert means the head unit is ending TLS itself) and OpenSSL's error, e.g.
+`can't decrypt a message from the head unit (channel 3, 37 B, TLS application
+data 1703030020…): … bad record mac`.
