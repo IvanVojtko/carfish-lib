@@ -45,7 +45,7 @@ def load_proto():
 
 
 class FakeHeadUnit:
-    def __init__(self, sock, pb, out_path, frames, res=(800, 480)):
+    def __init__(self, sock, pb, out_path, frames, res=(800, 480), bluetooth=None):
         self.sock = sock
         self.pb = pb
         self.out = open(out_path, "wb")
@@ -72,6 +72,7 @@ class FakeHeadUnit:
         self.mic_phase = 0.0
         self.mic_frames = 0
         self.keys_done = set()
+        self.bluetooth = bluetooth  # car address: advertise a Bluetooth service on channel 5
 
     # ------------------------------------------------------------ framing
     def send(self, channel, msg_id, body=b"", control=False, encrypt=None):
@@ -175,6 +176,11 @@ class FakeHeadUnit:
         mic.media_source_service.audio_config.sample_rate = self.mic_rate
         mic.media_source_service.audio_config.bits_per_sample = 16
         mic.media_source_service.audio_config.channels = 1
+        if self.bluetooth:
+            bt = r.services.add(id=5)
+            bt.bluetooth_service.car_address = self.bluetooth
+            bt.bluetooth_service.supported_pairing_methods.extend(
+                [pb.BLUETOOTH_PAIRING_NUMERIC_COMPARISON, pb.BLUETOOTH_PAIRING_PIN])
         return r.SerializeToString()
 
     def touch(self, action, x, y):
@@ -264,6 +270,16 @@ class FakeHeadUnit:
                         status=0, session_id=self.mic_session).SerializeToString())
                 elif ch == 4 and mid == 0x8004:
                     pass  # phone ACK for mic data
+                elif ch == 5 and mid == pb.BLUETOOTH_PAIRING_REQUEST:
+                    req = pb.BluetoothPairingRequest.FromString(body)
+                    print(f"HU: BLUETOOTH_PAIRING_REQUEST phone {req.phone_address} method {req.pairing_method}")
+                    self.send(5, pb.BLUETOOTH_PAIRING_RESPONSE,
+                              pb.BluetoothPairingResponse(status=0, already_paired=False).SerializeToString())
+                    self.send(5, pb.BLUETOOTH_AUTHENTICATION_DATA,
+                              pb.BluetoothAuthenticationData(auth_data="123456").SerializeToString())
+                elif ch == 5 and mid == pb.BLUETOOTH_AUTHENTICATION_RESULT:
+                    print(f"HU: BLUETOOTH_AUTHENTICATION_RESULT status "
+                          f"{pb.BluetoothAuthenticationResult.FromString(body).status}")
                 else:
                     print(f"HU: channel {ch} message {mid:#06x} ({len(body)} bytes)")
 
@@ -311,6 +327,8 @@ def main():
     ap.add_argument("--res", default="800x480",
                     help="advertised video resolution, e.g. 800x480 or 720x1280")
     ap.add_argument("--portrait", action="store_true", help="shortcut for --res 720x1280")
+    ap.add_argument("--bluetooth", metavar="CAR_ADDRESS",
+                    help="advertise a Bluetooth service with this car address and answer the pairing request")
     args = ap.parse_args()
     res_str = "720x1280" if args.portrait else args.res
     try:
@@ -322,7 +340,7 @@ def main():
                  + ", ".join(f"{w}x{h}" for w, h in RES_ENUM))
     pb = load_proto()
     sock = socket.create_connection((args.host, args.port), timeout=30)
-    hu = FakeHeadUnit(sock, pb, args.out, args.frames, res)
+    hu = FakeHeadUnit(sock, pb, args.out, args.frames, res, args.bluetooth)
     try:
         hu.run()
     except (ConnectionError, socket.timeout) as e:

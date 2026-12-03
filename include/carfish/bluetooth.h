@@ -2,6 +2,7 @@
 
 #include <QString>
 #include <QStringList>
+#include <QVector>
 
 // Header-only Bluetooth helpers for wireless Android Auto. No linking needed,
 // so small tools (e.g. an auto-start daemon) can use them without pulling in
@@ -56,6 +57,71 @@ inline QString notACarReason(quint32 cls)
     default:
         return QString();
     }
+}
+
+// ---- Pairing the car's Bluetooth (Session's Bluetooth channel, BluetoothPairer)
+
+// Values of the car's BluetoothPairingMethod (proto/aap.proto).
+enum class BluetoothPairingMethod {
+    Unavailable = -1,
+    OutOfBand = 1,
+    NumericComparison = 2,
+    PasskeyEntry = 3,
+    Pin = 4,
+};
+
+// A Bluetooth address as head units compare it: text, upper case, colons
+// ("aa:bb:..." -> "AA:BB:..."), as Android writes it.
+inline QString bluetoothAddressText(const QString &address)
+{
+    return address.trimmed().toUpper();
+}
+
+// The method the phone asks for in its pairing request: numeric comparison
+// when the car offers it (or lists nothing), else PIN, else the first listed.
+inline int choosePairingMethod(const QVector<int> &offered)
+{
+    const int numeric = int(BluetoothPairingMethod::NumericComparison);
+    const int pin = int(BluetoothPairingMethod::Pin);
+    if (offered.isEmpty() || offered.contains(numeric))
+        return numeric;
+    if (offered.contains(pin))
+        return pin;
+    return offered.first();
+}
+
+// A six-digit passkey as the car sends it in its authentication data
+// (BlueZ's 1234 -> "001234").
+inline QString pairingPasskeyText(quint32 passkey)
+{
+    return QStringLiteral("%1").arg(passkey, 6, 10, QLatin1Char('0'));
+}
+
+// True when the passkey the car shows is the one BlueZ asks to confirm.
+inline bool pairingPasskeyMatches(const QString &carAuthData, quint32 bluezPasskey)
+{
+    return carAuthData.trimmed() == pairingPasskeyText(bluezPasskey);
+}
+
+// BlueZ's object path for a device on an adapter
+// ("/org/bluez/hci0", "AA:BB:CC:DD:EE:FF" -> "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF").
+inline QString bluezDevicePath(const QString &adapterPath, const QString &address)
+{
+    return adapterPath + QStringLiteral("/dev_") + bluetoothAddressText(address).replace(QLatin1Char(':'), QLatin1Char('_'));
+}
+
+// What the phone does after the car's pairing response, as Android does.
+enum class PairingStep {
+    Connect,       // both sides know each other: connect HFP/A2DP
+    RemoveAndPair, // the phone has a key the car lost: forget it and pair afresh
+    Pair,          // the phone doesn't know the car: discover it and pair
+};
+
+inline PairingStep pairingStep(bool phoneHasPairing, bool carSaysAlreadyPaired)
+{
+    if (phoneHasPairing && carSaysAlreadyPaired)
+        return PairingStep::Connect;
+    return phoneHasPairing ? PairingStep::RemoveAndPair : PairingStep::Pair;
 }
 
 } // namespace carfish

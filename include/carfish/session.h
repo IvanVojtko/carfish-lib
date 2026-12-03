@@ -50,6 +50,13 @@ public:
         // deviceName; null icon = a plain blue disc.
         QString manufacturerModel;
         QImage icon;
+        // Bluetooth: when the head unit advertises its Bluetooth service, the
+        // session opens it and tells the car this phone's address (some cars,
+        // e.g. Mazda Connect, keep their own screen until they have it). Empty
+        // address = BlueZ's adapter address (BluetoothPairer::localAddress()).
+        // See bluetoothPairingResponse() and BluetoothPairer.
+        bool bluetoothPairing = true;
+        QString bluetoothAddress;
     };
 
     enum TouchAction { TouchDown, TouchUp, TouchMove };
@@ -100,6 +107,12 @@ public:
     // it). Needed for the cluster's battery-at-arrival forecast; 0 = unknown.
     void setBatteryCapacityKwh(double kwh) { m_batteryKwh = kwh; }
 
+    // Tells the car whether the passkey/PIN it sent (bluetoothAuthenticationData())
+    // matched the phone's own pairing. Sent once per authentication data, never
+    // unasked, and only to head units of protocol 1.5 or newer; false when not
+    // sent. BluetoothPairer::attach() calls it.
+    bool sendBluetoothAuthenticationResult(bool match);
+
 signals:
     void stateChanged(const QString &state);
     void logMessage(const QString &line);
@@ -132,10 +145,18 @@ signals:
     void microphoneData(const QByteArray &pcm);
     void microphoneStopped();
 
+    // The car's answer to the phone's Bluetooth pairing request: ok = accepted,
+    // alreadyPaired = the car still has this phone's key; carAddress is the
+    // car's own address ("AA:BB:..."), empty when it didn't say.
+    void bluetoothPairingResponse(bool ok, bool alreadyPaired, const QString &carAddress);
+    // While the phone pairs, the passkey or PIN the car shows. Answer with
+    // sendBluetoothAuthenticationResult().
+    void bluetoothAuthenticationData(const QString &authData);
+
 private:
     enum class Phase { WaitVersion, Handshake, WaitAuth, Discovery, Running, Closed };
 
-    enum class Kind { Video, MediaAudio, Input, Sensor, Mic, Nav, PhoneStatus, MediaStatus };
+    enum class Kind { Video, MediaAudio, Input, Sensor, Mic, Nav, PhoneStatus, MediaStatus, Bluetooth };
     struct VideoMode {
         QSize size;
         QRect contentRect; // visible part after the HU crops its margins
@@ -163,6 +184,9 @@ private:
         int density = 160;
         QSize touchSize;
         QVector<int> huKeycodes; // keycodes_supported the HU advertised for this input
+        // bluetooth
+        QString carAddress;
+        QVector<int> pairingMethods;
         // audio
         int sampleRate = 48000;
         int channels = 2;
@@ -184,6 +208,8 @@ private:
     void onInput(const ChannelInfo &ch, const QByteArray &body);
     void onPhoneStatusInput(const QByteArray &body);
     void onMediaPlaybackInput(const QByteArray &body);
+    void sendBluetoothPairingRequest(const ChannelInfo &ch, quint8 channel);
+    void onBluetooth(const ChannelInfo &ch, quint8 channel, const Message &msg);
     void sendMediaStatus();
     void sendMediaMetadata();
     void onKeyEvent(const QByteArray &body);
@@ -252,6 +278,9 @@ private:
     QByteArray m_mpArt;
     int m_mpDuration = 0;
     bool m_mpMetaLogged = false;
+    // The car's Bluetooth channel (pairing request / authentication result).
+    int m_bluetoothChannel = -1;
+    bool m_btAuthPending = false;  // auth data received, result not yet sent
     QSet<int> m_sensorsAvailable; // sensor types the head unit advertised
     bool m_evCar = false;          // car advertised FUEL_TYPE_ELECTRIC
     int m_navMinIntervalMs = 1000; // rate floor the head unit advertises

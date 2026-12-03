@@ -89,6 +89,7 @@ cfg.label = "MyApp";                  // shown by head units >= 1.6
 cfg.deviceName = "My OS";
 cfg.manufacturerModel = "Vendor Model";   // older head units (< 1.6); "" = /etc/hw-release
 cfg.icon = QImage(":/icon.png");          // older head units; sent as 32/64/128 px PNG
+cfg.bluetoothAddress = "";            // "" = BlueZ's adapter address; bluetoothPairing = false to skip
 
 auto *session = new carfish::Session(transport, cfg, new MyVideo, new MyAudio, this);
 session->setBatteryCapacityKwh(settings.batteryKwh);   // EV cluster forecast, optional
@@ -115,6 +116,7 @@ not match, expired, not Google-rooted) instead of a raw TLS error later.
 | `phoneChannelReady()` | the car can show calls | push the current call with `updateCall()` |
 | `phoneAnswer()`, `phoneReject()` | call screen taps, CALL / ENDCALL buttons | drive telephony |
 | `energyStatus(pct, rangeKm, electric, low)` | the car's fuel / battery level | battery-at-arrival estimate |
+| `bluetoothPairingResponse(ok, alreadyPaired, carAddress)`, `bluetoothAuthenticationData(data)` | the car's answer to the phone's Bluetooth pairing request, the passkey it shows | `BluetoothPairer::attach()` |
 
 Connect them with the session (or an object it owns) as the context, so they go
 away with it.
@@ -145,6 +147,29 @@ session->updateNavigation(nav);       // call on every change; active = false cl
 All of these are cached and replayed when the corresponding channel opens, and
 are no-ops on cars without the service. The session rate-limits navigation to
 the interval the car asks for and picks the message set the car understands.
+
+### Bluetooth pairing
+
+The car may ask to pair (or to connect) its Bluetooth over AAP. `BluetoothPairer`
+does the phone's side through BlueZ: it connects to a car that knows the phone,
+otherwise discovers and pairs with it, confirming the passkey the car shows.
+
+```cpp
+auto *pairer = new carfish::BluetoothPairer(this);   // keep one for the app's lifetime
+connect(pairer, &carfish::BluetoothPairer::log, this, &App::log);
+// for each session:
+pairer->attach(session);                             // reset when the session finishes
+```
+
+It registers an `org.bluez.Agent1` (KeyboardDisplay) at
+`/org/carfish/bluetoothagent` and answers only for the car's device. **On
+Sailfish OS** BlueZ lets only the `privileged` group register an agent and pair
+(`DBusAuthorizedGroups` in `/etc/bluetooth/jolla.conf`). Start the process that
+owns the pairer through `invoker` (e.g. `ExecStart=/usr/bin/invoker -o
+--type=generic /usr/bin/your-app`) and list the binary in a mapplauncherd
+privileges file (`/usr/share/mapplauncherd/privileges.d/your-app`, one line
+`/usr/bin/your-app,`), as Autosail does. Otherwise pairing logs "BlueZ refused
+the pairing agent" and the user pairs in the car's menu instead.
 
 ## 7. Get a transport
 

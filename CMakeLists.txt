@@ -64,6 +64,7 @@ target_compile_features(carfishlib_headers INTERFACE cxx_std_17)
 # ------------------------------------------- carfish::lib (the application side)
 set(CARFISHLIB_PUBLIC_HEADERS
     include/carfish/bluetooth.h
+    include/carfish/bluetoothpairer.h
     include/carfish/bluezprofile.h
     include/carfish/credentials.h
     include/carfish/cryptor.h
@@ -87,6 +88,7 @@ add_library(carfishlib ${CARFISHLIB_TYPE}
     src/transport/usbffstransport.cpp
     src/transport/usbgadgetclient.cpp
     src/util/credentials.cpp
+    src/wireless/bluetoothpairer.cpp
     src/wireless/bluezprofile.cpp
     src/wireless/wifijoiner.cpp
     src/wireless/wirelesssetup.cpp

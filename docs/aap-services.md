@@ -206,6 +206,37 @@ Call states: 1 IN_CALL, 2 ON_HOLD, 3 INACTIVE, 4 INCOMING, 5 CONFERENCED,
 6 BACK → reject. Some head units send KEYCODE_CALL / ENDCALL on the input
 channel instead.
 
+## Bluetooth (field 6)
+
+The car's Bluetooth side (HFP / A2DP). The descriptor is
+`BluetoothService {1 car_address, 2 supported_pairing_methods (packed)}`, methods
+1 OOB, 2 NUMERIC_COMPARISON, 3 PASSKEY_ENTRY, 4 PIN. This is how a phone says
+which phone it is: some factory head units (Mazda Connect) keep their own screen,
+never granting video focus, until they have the phone's address.
+
+| id | name | dir |
+|---|---|---|
+| 0x8001 | PAIRING_REQUEST `{1 phone_address, 2 pairing_method}` | ph→HU |
+| 0x8002 | PAIRING_RESPONSE `{1 status, 2 already_paired}` | HU→ph |
+| 0x8003 | AUTHENTICATION_DATA `{1 auth_data, 2 pairing_method}` | HU→ph |
+| 0x8004 | AUTHENTICATION_RESULT `{1 status}`: 0, or -15 AUTH_DATA_MISMATCH | ph→HU |
+
+* When the channel opens the session sends PAIRING_REQUEST with the phone's
+  address as text, upper case with colons (`Config::bluetoothAddress`, else
+  BlueZ's `Adapter1.Address` of the first of hci0..hci3), asking for numeric
+  comparison when the car offers it (or lists nothing), else PIN, else the first
+  method listed. Without an address nothing is sent. `Config::bluetoothPairing =
+  false` leaves the channel closed.
+* The car answers with PAIRING_RESPONSE (`bluetoothPairingResponse(ok,
+  alreadyPaired, carAddress)`). The phone then connects (both know each other),
+  forgets a stale key and pairs (the phone is paired but the car is not), or
+  discovers and pairs with the car — what `BluetoothPairer` does through BlueZ.
+* While pairing, the car sends the passkey or PIN it shows (six digits,
+  `%06u`) in AUTHENTICATION_DATA (`bluetoothAuthenticationData()`) and waits:
+  the phone compares it with its own pairing's and answers AUTHENTICATION_RESULT
+  (`sendBluetoothAuthenticationResult(match)`) — once per authentication data,
+  never unasked, and only to head units of protocol 1.5 or newer.
+
 ## Media playback status (field 9)
 
 Now playing on the car's own screens (cluster, native media display).

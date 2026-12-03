@@ -84,6 +84,7 @@ enum Status {
     STATUS_NO_COMPATIBLE_VERSION = -1;
     STATUS_CERTIFICATE_ERROR = -2;
     STATUS_AUTHENTICATION_FAILURE = -3;
+    STATUS_BLUETOOTH_AUTH_DATA_MISMATCH = -15;
 }
 
 enum MediaCodecType {
@@ -288,15 +289,58 @@ message Service {
     optional NavigationStatusService navigation_status_service = 8;
     optional MediaPlaybackStatusService media_playback_service = 9;
     optional PhoneStatusService phone_status_service = 10;
+    optional BluetoothService bluetooth_service = 6;
     // Not used, only detected (for the "head unit services" log line). Each is
     // a sub-message on the wire; parsing it as bytes keeps has_*() working
     // without modelling the contents.
-    optional bytes bluetooth_service = 6;
     optional bytes radio_service = 7;
     optional bytes media_browser_service = 11;
     optional bytes vendor_extension_service = 12;
     optional bytes notification_service = 13;
     optional bytes wifi_projection_service = 14;   // head unit supports wireless AA
+}
+
+// The car's Bluetooth (HFP/A2DP) side. The phone tells the car its address
+// and the car answers whether it already knows the phone; while the two pair,
+// the car sends the passkey or PIN it shows and waits for the phone's verdict
+// (head units >= 1.5). Layout from Autosail (aare/proto/.../bluetooth).
+message BluetoothService {
+    optional string car_address = 1;              // "AA:BB:CC:DD:EE:FF"
+    repeated int32 supported_pairing_methods = 2 [packed = true]; // BluetoothPairingMethod
+}
+
+enum BluetoothPairingMethod {
+    BLUETOOTH_PAIRING_UNAVAILABLE = -1;
+    BLUETOOTH_PAIRING_OOB = 1;
+    BLUETOOTH_PAIRING_NUMERIC_COMPARISON = 2;
+    BLUETOOTH_PAIRING_PASSKEY_ENTRY = 3;
+    BLUETOOTH_PAIRING_PIN = 4;
+}
+
+enum BluetoothMessage {
+    BLUETOOTH_PAIRING_REQUEST = 32769;       // 0x8001 phone -> HU
+    BLUETOOTH_PAIRING_RESPONSE = 32770;      // 0x8002 HU -> phone
+    BLUETOOTH_AUTHENTICATION_DATA = 32771;   // 0x8003 HU -> phone
+    BLUETOOTH_AUTHENTICATION_RESULT = 32772; // 0x8004 phone -> HU
+}
+
+message BluetoothPairingRequest {
+    optional string phone_address = 1;   // upper case with colons, as Android writes it
+    optional int32 pairing_method = 2;   // BluetoothPairingMethod
+}
+
+message BluetoothPairingResponse {
+    optional int32 status = 1;           // Status
+    optional bool already_paired = 2;
+}
+
+message BluetoothAuthenticationData {
+    optional string auth_data = 1;       // the passkey ("%06u") or PIN the car shows
+    optional int32 pairing_method = 2;
+}
+
+message BluetoothAuthenticationResult {
+    optional int32 status = 1;           // STATUS_SUCCESS or STATUS_BLUETOOTH_AUTH_DATA_MISMATCH
 }
 
 // Now playing for the car's own screens (cluster / native media display). The

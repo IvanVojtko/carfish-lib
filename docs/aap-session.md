@@ -95,7 +95,7 @@ user's log.
 | 3 | MediaSink — video (`video_configs`) or audio (`audio_type`) | main display video, media audio |
 | 4 | InputSource | touch, keys |
 | 5 | MediaSource (microphone) | car mic |
-| 6 | Bluetooth | – |
+| 6 | Bluetooth | pairing request: tells the car the phone's address |
 | 7 | Radio | – |
 | 8 | NavigationStatus | cluster turn-by-turn |
 | 9 | MediaPlaybackStatus | now playing on the car's screens |

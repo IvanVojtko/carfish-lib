@@ -4,3 +4,16 @@ add_executable(test_framer test_framer.cpp)
 target_link_libraries(test_framer carfish::lib Qt5::Test)
 set_target_properties(test_framer PROPERTIES AUTOMOC ON)
 add_test(NAME framer COMMAND test_framer)
+
+add_executable(test_bluetooth test_bluetooth.cpp)
+target_link_libraries(test_bluetooth carfish::headers Qt5::Test)
+set_target_properties(test_bluetooth PROPERTIES AUTOMOC ON)
+add_test(NAME bluetooth COMMAND test_bluetooth)
+
+# Session against a scripted head unit (scriptedheadunit.h); uses the
+# generated protobuf classes, which are private to the library.
+add_executable(test_session_bluetooth test_session_bluetooth.cpp scriptedheadunit.h)
+target_include_directories(test_session_bluetooth PRIVATE ${CARFISHLIB_PROTO_GEN})
+target_link_libraries(test_session_bluetooth carfish::lib PkgConfig::CARFISHLIB_DEPS Qt5::Test)
+set_target_properties(test_session_bluetooth PROPERTIES AUTOMOC ON)
+add_test(NAME session_bluetooth COMMAND test_session_bluetooth)
