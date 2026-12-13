@@ -46,6 +46,7 @@ private:
     void enforceCellularDefault();  // pin the kernel default route to cellular
     bool cellularRoute(QString &iface, QString &gw); // active cellular iface + gw
     void logDiagnostics();          // log resolv.conf + default route after the change
+    QString scanSummary() const;    // what the last WiFi scan saw, for "not reachable" logs
     void revertRouting();
 
     QString m_ssid;

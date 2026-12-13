@@ -205,6 +205,10 @@ void WifiHelper::watchService(const QString &path)
                 // again instead of failing the whole bring-up.
                 emit log(QStringLiteral("helper: \"%1\" not reachable yet (%2), scanning again")
                              .arg(m_ssid, r.error().message()));
+                // What the scan sees, so a field log tells "the car's access
+                // point is not up" from "it is there but connman cannot join".
+                if (m_attempts == 1 || m_attempts % 4 == 0)
+                    emit log(QStringLiteral("helper: scan: %1").arg(scanSummary()));
                 stopWatching();
                 m_servicePath.clear();
                 QDBusInterface wifi(kConnman, QStringLiteral("/net/connman/technology/wifi"),
@@ -216,6 +220,39 @@ void WifiHelper::watchService(const QString &path)
             }
         }
     });
+}
+
+QString WifiHelper::scanSummary() const
+{
+    QDBusInterface mgr(kConnman, QStringLiteral("/"), QStringLiteral("net.connman.Manager"),
+                       QDBusConnection::systemBus());
+    QDBusReply<ConnmanObjectList> services = mgr.call(QStringLiteral("GetServices"));
+    if (!services.isValid())
+        return QStringLiteral("connman GetServices failed (%1)").arg(services.error().message());
+    int inRange = 0, hidden = 0;
+    QString car;
+    for (const ConnmanObject &s : services.value()) {
+        if (s.props.value(QStringLiteral("Type")).toString() != QLatin1String("wifi"))
+            continue;
+        const int strength = s.props.value(QStringLiteral("Strength")).toInt();
+        const QString name = s.props.value(QStringLiteral("Name")).toString();
+        const QString bssid = s.props.value(QStringLiteral("BSSID")).toString().toLower();
+        if (strength > 0)
+            ++inRange;
+        if (name.isEmpty() && strength > 0)
+            ++hidden;
+        if (name == m_ssid || (!m_bssid.isEmpty() && bssid == m_bssid))
+            car = QStringLiteral("listed as \"%1\", strength %2, state %3, %4")
+                      .arg(name.isEmpty() ? QStringLiteral("(hidden name)") : name)
+                      .arg(strength)
+                      .arg(s.props.value(QStringLiteral("State")).toString())
+                      .arg(s.props.value(QStringLiteral("Favorite")).toBool() ? QStringLiteral("saved")
+                                                                               : QStringLiteral("not saved"));
+    }
+    return QStringLiteral("car network %1; %2 WiFi networks in range (%3 with a hidden name)")
+        .arg(car.isEmpty() ? QStringLiteral("NOT seen") : car)
+        .arg(inRange)
+        .arg(hidden);
 }
 
 void WifiHelper::stopWatching()
