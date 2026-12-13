@@ -458,10 +458,34 @@ bool UsbGadgetWorker::waitForStart(QString *model, QString *serial)
     };
     struct DiagGuard { std::function<void()> f; ~DiagGuard() { f(); } } diagGuard{ closeDiag };
 
+    // A car that sets the phone up (bus "configured") without starting Android
+    // Auto has taken it for a plain USB device. A Ford SYNC 4 did that for a
+    // minute after a wireless attempt, then started Android Auto at once on a
+    // replug. So after 10 s configured, leave the bus and come back, as a
+    // replug would; at most 3 times.
+    QElapsedTimer configuredFor;
+    int represents = 0;
     while (!m_stop.load()) {
         if (diagTick.elapsed() >= 100) {
             diagTick.restart();
             pumpDiag();
+            if (lastState != QLatin1String("configured")) {
+                configuredFor.invalidate();
+            } else if (!configuredFor.isValid()) {
+                configuredFor.start();
+            } else if (configuredFor.elapsed() > 10000 && represents < 3 && !m_udc.isEmpty()) {
+                ++represents;
+                configuredFor.invalidate();
+                emit log(QStringLiteral("usb: the car set the phone up as a plain USB device without starting "
+                                        "Android Auto in 10 s; reconnecting to it like a replug (%1 of 3)")
+                             .arg(represents));
+                if (setUdc(m_gadget, QString(), "re-present for AOA")) {
+                    QThread::msleep(1500);
+                    setUdc(m_gadget, m_udc, "re-present for AOA");
+                }
+                lastState.clear(); // log the new bus states
+                continue;
+            }
         }
         if (total.elapsed() > kMaxWaitMs) {
             emit log(QStringLiteral("usb: no Android Auto start within %1 s; giving up").arg(kMaxWaitMs / 1000));
