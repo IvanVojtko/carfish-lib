@@ -219,6 +219,12 @@ void WirelessSetup::stop()
     m_sendTimer.stop();
     m_sendQueue.clear();
     m_wifi->cancel();
+    // Drop the Android Auto Bluetooth link too, as a phone does when it stops
+    // projecting: BlueZ keeps the link up after we unregister. A Ford SYNC 4
+    // left with that link (cable plugged in mid wireless setup) set the phone
+    // up as a plain USB device and did not start wired Android Auto for a
+    // minute.
+    m_profile->dropLink();
     m_profile->unregisterProfile();
 }
 
