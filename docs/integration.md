@@ -1,6 +1,7 @@
 # Integration guide
 
-How to build a phone-side Android Auto application on carfish-lib. Carfish
+How to build a phone-side Android Auto application on carfish-lib (MirrorLink:
+[section 9](#9-mirrorlink)). Carfish
 (the Sailfish OS app) is the reference user; its `src/controller.cpp` and
 `src/media/carvideostream.cpp` show everything below in a real application.
 
@@ -220,6 +221,100 @@ usb->start();          // waits for the car; usb->stop() restores the normal USB
 
 ## 8. Ship the root helper
 
-USB and wireless need a small privileged service built on `carfish::system`; see
+USB (Android Auto and MirrorLink) and wireless need a small privileged service
+built on `carfish::system`; see
 [dbus-helper.md](dbus-helper.md) for the code (about 30 lines), the D-Bus policy,
 the systemd unit and the udev rule.
+
+## 9. MirrorLink
+
+MirrorLink is a separate protocol with its own session class; nothing from
+sections 2 to 7 applies to it, and there are no certificates to manage. See
+[mirrorlink.md](mirrorlink.md) for what the car does and
+[transport-mirrorlink.md](transport-mirrorlink.md) for the USB network. It has
+not been tried in a car yet.
+
+**The picture** is plain images, not video. Implement `carfish::ScreenStream`:
+
+```cpp
+class MyScreen : public carfish::ScreenStream
+{
+public:
+    bool start(const carfish::ScreenFormat &f, QString *error) override
+    {
+        // f.size: render exactly this (800x480 unless you configured otherwise)
+        // f.imageFormat: QImage::Format_RGB16 or Format_RGB32, whichever the car's
+        //                pixel format copies fastest from; other formats are converted
+        return m_renderer.start(f.size, f.imageFormat, error);
+    }
+    void stop() override { m_renderer.stop(); }
+    // from the renderer, whenever the UI changed:
+    //   emit frame(image, changedRect);      a null rectangle = everything
+};
+```
+
+Emit a frame when something changed, not on a timer: the session keeps the last
+image, sends the car what it asks for and merges what the car has no time for.
+The stream is started when the car connects to the screen and stopped when it
+leaves, possibly several times in one session. The session keeps a reference to
+the image you emit (`QImage` is shared, so painting on your copy afterwards is
+safe).
+
+**The session** lives on the address the root helper reports:
+
+```cpp
+auto *usb = new carfish::MirrorLinkGadgetClient(this);           // optional: helper service name
+connect(usb, &carfish::MirrorLinkGadgetClient::ready, this, [this](const QString &interface, const QString &address) {
+    carfish::MirrorLinkSession::Config cfg;
+    cfg.interface = interface;
+    cfg.address = address;
+    cfg.friendlyName = "My Phone";        // the car's application list shows it
+    cfg.manufacturer = "Vendor";
+    cfg.modelName = "Model";
+    cfg.uuid = stableUuid;                // keep stable: the car remembers the phone by it
+    cfg.icon = QImage(":/icon.png");
+    m_session = new carfish::MirrorLinkSession(cfg, new MyScreen, this);
+    connect(m_session, &carfish::MirrorLinkSession::touch, myUi, &MyUi::touch);
+    QString error;
+    if (!m_session->start(&error)) { /* address not usable, ports taken */ }
+});
+connect(usb, &carfish::MirrorLinkGadgetClient::carAddress, this, [this] { if (m_session) m_session->announce(); });
+connect(usb, &carfish::MirrorLinkGadgetClient::failed, this, &App::usbFailed);
+usb->start();
+// when the cable goes or the user leaves:  m_session->shutdown(); usb->stop();
+```
+
+| Signal | Meaning | Typical handling |
+|---|---|---|
+| `stateChanged(text)`, `logMessage(line)`, `stageChanged(stage)` | progress; `stage()` is where the car is, `furthestStage()` how far it ever got | status line, durable log |
+| `headUnitIdentified(manufacturer, model)` | the car's client profile | show / remember the car |
+| `launchRequested(appId)`, `terminateRequested(appId)` | the car's user picked one of `Config::apps` | show that screen |
+| `screenConnected()`, `screenDisconnected(reason)` | the car's VNC connection | |
+| `touch(action, pos)` | touch in framebuffer pixels, same shape as `Session::touch` | inject into the projected UI |
+| `touchPoint(id, action, pos, pressure)` | every finger, with `Config::touchPoints > 1` | multi-touch gestures |
+| `navKey(action)`, `mediaKey(action)`, `phoneAnswer()`, `phoneReject()`, `textInput(text)`, `key(keysym, down)` | the car's knob, keys and keyboard ([mirrorlink.md](mirrorlink.md#input)) | focus navigation, MPRIS, telephony, text fields |
+| `nightMode(bool)`, `drivingMode(restricted)` | the car's wishes | theme; simplify the UI while moving |
+| `blocked(blocked, reason)` | the car hides / shows the picture | tell the user why (usually: driving, not certified) |
+
+There is no `finished()`: the car makes many connections and may run its whole
+sequence again at any time. `reachedCar()` is true once a picture was sent.
+
+**Several screens.** List them in `Config::apps` (ids from
+`mirrorlink::kAppFirstCustom`, a name and a category each); the car shows them
+as applications. `setForegroundApp()` tells the car when the phone itself
+switches, and `setContext()` says what the picture shows when it is not simply
+the application in front (the car decides from it what it may show).
+
+**If a head unit does not get to `Connected`**, try the other
+`mirrorlink::Profile`s with `setProfile()` and report which one worked
+([mirrorlink.md](mirrorlink.md#the-application-list-and-profiles)).
+
+**Design for the car.** Head units differ in what they send: a VW MIB2 Standard
+sends touches and its on-screen keyboard, but no knob or hard keys, so the UI
+needs its own Back and Home buttons. Audio is not carried: keep using the
+phone's Bluetooth link to the car.
+
+**Android Auto and MirrorLink in one application.** The phone's USB can be one
+or the other at a time (`UsbGadgetClient` or `MirrorLinkGadgetClient`); the
+second to start fails with "the phone's USB is in use for …".
+

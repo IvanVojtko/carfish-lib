@@ -17,6 +17,21 @@ Status: ✅ confirmed working · 🟡 partly / fix awaiting a car test · ❌ no
 | SmartScreen Tcar (aftermarket screen) | 1.7 | wireless (WPP 1.0) | 🟡 | 1280×720 with a 245 px height margin (visible 1280×475, about 2.7:1). Declares a 1280×720 touch panel but reports visible-area pixels: taps landed up to 160 px too high near the bottom until the frame-sized-panel touch rule (fix awaiting a car test). |
 | OpenAuto / aasdk / Crankshaft | – | USB, TCP, WPP | – | Accept a self-signed phone certificate. OpenAuto-based WPP reads one message per socket read: space WPP messages (≥ 120 ms). |
 
+## MirrorLink
+
+Nothing has been tried with carfish-lib's MirrorLink code yet. The one data
+point is from [mirror-link-pi](https://github.com/rsyrnicki/mirror-link-pi),
+whose findings the default profile copies:
+
+| Car / head unit | MirrorLink | Link | Status | Notes |
+|---|---|---|---|---|
+| VW Polo, MIB2 Standard (`VW-Mibstd2`) | 1.1 client | USB (CDC-NCM) | 🟡 works with mirror-link-pi (a Raspberry Pi), not yet tried with carfish-lib | Repeats description → client profile → application list every few seconds until it is satisfied. Stopped after `GetApplicationList` when the list held only the VNC server; went on when the list looked like a certified phone's (home screen application, RTP entries for payload types 98 / 99, `allowedProfileIDs`) — profile `phone-like`. Launches `0x00000001`, then asks for the status of `0x1`. Waits for the `AppStatusUpdate` event after a launch. Builds URLs as `URLBase` + `/ctrl/…` (`//ctrl/…`). RGB 565, 800 × 480, about 20 pictures a second. Sends touch and its on-screen keyboard, no knob or hard keys. Went on although the MirrorLink USB command was stalled. Hides the picture while driving. |
+
+When you try a car, the lines to report are `the car is: …`, `the car takes
+these encodings`, `the car's display`, `the car's controls`, the profile that
+got to `the car connected to the screen`, and any `the car hides the picture`
+([mirrorlink.md](mirrorlink.md#reading-a-log)).
+
 ## Behaviour families
 
 **Google receiver-library head units** (many OEM wireless units): ignore every

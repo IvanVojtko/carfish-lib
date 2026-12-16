@@ -23,6 +23,17 @@ encrypted-PEM imports round trip (and fail with a wrong password or a
 mismatched key), and `IdentityStore` falls back between the imported and the
 generated identity and remembers the one that worked.
 
+MirrorLink: `tests/test_mirrorlink_vnc.cpp` (pixel formats and Raw encoding,
+every extension message byte for byte against the tables of the specification,
+the key mapping), `tests/test_mirrorlink_upnp.cpp` (description, service
+descriptions, application list per profile, SOAP with the escaping a VW MIB2
+uses, SSDP, events, the HTTP parser) and `tests/test_mirrorlink_session.cpp`,
+which runs a `MirrorLinkSession` on the loopback interface against a scripted
+car: search, description, client profile, list, subscription, launch, VNC with
+the extension messages, touch and keys, blocking, goodbye, reconnects and
+misbehaving clients. `tests/test_dhcp.cpp` covers the DHCP server of the USB
+network and the FunctionFS descriptors.
+
 ## Head-unit simulators
 
 Both need Python 3 with `protobuf` and `protoc` (the `.proto` files are
@@ -58,6 +69,37 @@ python3 tools/hu_sim.py --headless --frames 300 --save frame.png     # CI / scre
 Needs `ffmpeg`, `python3-opencv`, `numpy`. Carfish's `app/tools/run_sim.sh`
 starts its desktop build plus the simulator in one go.
 
+**`tools/fake_ml_hu.py`** — a scripted MirrorLink head unit (Python standard
+library only). It searches for the phone (or takes `--url`), runs the UPnP
+sequence in a VW MIB2's order, device attestation if listed, then VNC with the
+MirrorLink extension messages, taps the screen, presses Back, follows the
+picture for `--seconds` and saves what the car would show as a PNG.
+
+```sh
+build/examples/minimal-mirrorlink/carfish-minimal-mirrorlink &   # a test picture on 127.0.0.1
+python3 tools/fake_ml_hu.py --url http://127.0.0.1:8080/description.xml --screenshot screen.png
+python3 tools/fake_ml_hu.py --url ... --rounds 3 --pixels argb888 --app 0x1
+```
+
+**`tools/mirrorlink-netns-test.sh`** — the same over a real network, without a
+car and without root: the phone side (with `--network`, which addresses the
+interface and serves DHCP exactly as the root helper does on the USB network)
+and the simulator (with `--dhcp`) in two network namespaces joined by a veth
+pair. It exercises the DHCP exchange, the SSDP multicast search and everything
+after it. Needs unprivileged user namespaces.
+
+```sh
+tools/mirrorlink-netns-test.sh build --seconds 3
+```
+
+Any VNC viewer shows the picture too (`vncviewer 127.0.0.1:5900`): without the
+MirrorLink encodings the session behaves as a plain VNC server.
+
+What none of this covers is the USB gadget switch itself, which needs a phone
+and a car (or a PC as the USB host: it sees a CDC-NCM network adapter, gets an
+address by DHCP, and `fake_ml_hu.py --interface usbN` does the rest; add
+`--dhcp`, as root, if nothing else configures that interface).
+
 The simulators are our own code, so they confirm that changes did not break
 what already worked; they do not reveal new real-car quirks. Pointing them at a
 phone (`--host <phone ip>`, phone in TCP server mode) tests the phone's real
@@ -69,6 +111,8 @@ media pipeline without a car.
   connecting to the phone's port 5277. Accepts any phone certificate.
 * **Google's Desktop Head Unit (DHU)**: connects to port 5277; it validates the
   phone certificate.
+* **MirrorLink**: no open head unit is known. A PC as USB host plus
+  `tools/fake_ml_hu.py` is the nearest thing.
 * **Wireless**: a Raspberry Pi running WirelessAndroidAutoDongle or aa-proxy-rs
   plays the head-unit side of WPP (RFCOMM + access point).
 

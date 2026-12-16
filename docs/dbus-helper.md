@@ -1,10 +1,13 @@
 # Root helper and its D-Bus API
 
-USB and wireless both need root for one step each: rebuilding the USB gadget,
-and joining a WiFi network / changing routes through connman. On Sailfish OS
+USB and wireless both need root for one step each: rebuilding the USB gadget
+(as an Android Auto accessory, or as MirrorLink's network adapter with its
+address and DHCP server), and joining a WiFi network / changing routes through
+connman. On Sailfish OS
 the app runs as the unprivileged device user, so those steps live in a small
 system service built from `carfish::system`, and the app talks to it with
-`UsbGadgetClient` and `WifiJoiner` (used inside `WirelessSetup`).
+`UsbGadgetClient`, `MirrorLinkGadgetClient` and `WifiJoiner` (used inside
+`WirelessSetup`).
 
 Several applications can share one installed helper: the clients take the bus
 name as a constructor argument (default `org.carfish.Helper`).
@@ -39,9 +42,26 @@ Routing is also reverted automatically when the car WiFi drops.
 | `CableUnplugged()` | signal | The cable is gone (bus "not attached" for 3 s, outside our own switching). |
 | `Log(s line)` | signal | Progress; also written to the journal. |
 
+### `org.carfish.MirrorLink1` at `/org/carfish/MirrorLink` — MirrorLink USB network (`MirrorLinkGadget`)
+
+| Member | Kind | Description |
+|---|---|---|
+| `Start()` | method | Stop usb-moded, rebuild the gadget as a CDC-NCM network adapter (plus the interface that answers the MirrorLink USB command), address the interface, serve DHCP. |
+| `Stop()` | method | Tear down and restore the normal gadget / usb-moded. |
+| `Ready(s interface, s address)` | signal | The network is up: run a `MirrorLinkSession` on this address. |
+| `CarAddress(s address)` | signal | The car took this address by DHCP (each time it does). |
+| `UsbCommand(s version)` | signal | The car sent the MirrorLink USB command; its MirrorLink version, e.g. `1.1`. |
+| `Failed(s reason)` | signal | This attempt failed (no `f_ncm` in the kernel, USB in use for Android Auto, …). |
+| `Log(s line)` | signal | Progress; also written to the journal. |
+
+Only one of `Usb1` and `MirrorLink1` holds the gadget at a time; `Start()` on
+the other fails with "the phone's USB is in use for …". See
+[transport-mirrorlink.md](transport-mirrorlink.md).
+
 ## A helper in 30 lines
 
 ```cpp
+#include <carfish/system/mirrorlinkgadget.h>
 #include <carfish/system/usbgadget.h>
 #include <carfish/system/wifihelper.h>
 #include <QCoreApplication>
@@ -56,10 +76,13 @@ int main(int argc, char *argv[])
     carfish::UsbGadget usb;
     usb.setDeviceUser(QStringLiteral("defaultuser"));   // who may open the FunctionFS endpoints
     new carfish::UsbGadgetAdaptor(&usb);       // org.carfish.Usb1
+    carfish::MirrorLinkGadget mirrorLink;      // leave out if you do not offer MirrorLink
+    new carfish::MirrorLinkGadgetAdaptor(&mirrorLink);   // org.carfish.MirrorLink1
 
     QDBusConnection bus = QDBusConnection::systemBus();
     if (!bus.registerObject(QStringLiteral("/org/carfish/Helper"), &wifi)
             || !bus.registerObject(QStringLiteral("/org/carfish/Usb"), &usb)
+            || !bus.registerObject(QStringLiteral("/org/carfish/MirrorLink"), &mirrorLink)
             || !bus.registerService(QStringLiteral("org.carfish.Helper")))
         return 1;
     return app.exec();
@@ -124,7 +147,10 @@ devices udev reads `/lib/udev/rules.d`, not `/usr/lib/udev/rules.d`.)
 * connman only lets root or the `privileged` group connect services, and the
   Sailfish device user is in neither by default.
 * configfs, usb-moded and the UDC are root-only.
+* Addressing a network interface and listening on the DHCP port (UDP 67) need
+  root; MirrorLink's other sockets (SSDP, HTTP, VNC) are opened by the
+  application itself.
 
-Keeping these in a tiny service with two fixed jobs (and no generic "run
+Keeping these in a tiny service with a few fixed jobs (and no generic "run
 command") limits what the privilege can be used for. See
 [security.md](security.md) for the open caller-check item.

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QImage>
 #include <QMargins>
 #include <QObject>
 #include <QRect>
@@ -72,6 +73,39 @@ public:
 
 signals:
     void pcm(const QByteArray &data, quint64 timestampUs);
+    void log(const QString &line);
+};
+
+// The picture the head unit asked for, handed to ScreenStream::start().
+struct ScreenFormat {
+    QSize size;                 // the framebuffer the car was told about: render exactly this
+    // The image format that goes on the wire with the least work: RGB16 when
+    // the car chose RGB 565, RGB32 otherwise. Other formats are converted.
+    QImage::Format imageFormat = QImage::Format_RGB32;
+    QSize displayPixels;        // the car's own area for the picture (null = unknown)
+    QSize displayMillimetres;   // its physical size (null = unknown), for UI sizing
+};
+
+// Supplies the projected screen of a MirrorLinkSession as plain images:
+// MirrorLink carries uncompressed pixels (VNC), so there is no encoder.
+//
+// Emit frame() whenever the picture changes, with the whole image and the
+// rectangle that changed since the previous frame (a null rectangle = all of
+// it). The session keeps the last image and sends the car what it asks for,
+// at the car's pace; frames the car has no time for are merged, not queued.
+class ScreenStream : public QObject
+{
+    Q_OBJECT
+public:
+    using QObject::QObject;
+    ~ScreenStream() override = default;
+
+    virtual bool start(const ScreenFormat &format, QString *error) = 0;
+    virtual void stop() = 0;
+
+signals:
+    void frame(const QImage &image, const QRect &changed);
+    // A line for the session log.
     void log(const QString &line);
 };
 

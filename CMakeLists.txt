@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 project(CarfishLib VERSION 0.1.0 LANGUAGES CXX
-        DESCRIPTION "Android Auto phone-side protocol library (USB + wireless) for Linux phones")
+        DESCRIPTION "Android Auto (USB + wireless) and MirrorLink phone-side protocol library for Linux phones")
 
 # Built on its own (CI, packaging) or as a subdirectory of an application.
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
@@ -9,7 +9,7 @@ else()
     set(CARFISHLIB_TOP_LEVEL OFF)
 endif()
 
-option(CARFISHLIB_SYSTEM "Build carfish::system (root-side USB gadget switch and connman WiFi helper)" ON)
+option(CARFISHLIB_SYSTEM "Build carfish::system (root-side USB gadget switches, DHCP server and connman WiFi helper)" ON)
 option(CARFISHLIB_TESTS "Build the unit tests" ${CARFISHLIB_TOP_LEVEL})
 option(CARFISHLIB_EXAMPLES "Build the examples" ${CARFISHLIB_TOP_LEVEL})
 option(CARFISHLIB_INSTALL "Install the libraries, headers and CMake package" ${CARFISHLIB_TOP_LEVEL})
@@ -70,6 +70,10 @@ set(CARFISHLIB_PUBLIC_HEADERS
     include/carfish/cryptor.h
     include/carfish/framer.h
     include/carfish/identitystore.h
+    include/carfish/mirrorlinkgadgetclient.h
+    include/carfish/mirrorlinksession.h
+    include/carfish/mirrorlinkupnp.h
+    include/carfish/mirrorlinkvnc.h
     include/carfish/navigation.h
     include/carfish/session.h
     include/carfish/streams.h
@@ -86,6 +90,10 @@ add_library(carfishlib ${CARFISHLIB_TYPE}
     src/aap/cryptor.cpp
     src/aap/framer.cpp
     src/aap/session.cpp
+    src/mirrorlink/mirrorlinksession.cpp
+    src/mirrorlink/mirrorlinkupnp.cpp
+    src/mirrorlink/mirrorlinkvnc.cpp
+    src/transport/mirrorlinkgadgetclient.cpp
     src/transport/tcptransport.cpp
     src/transport/usbffstransport.cpp
     src/transport/usbgadgetclient.cpp
@@ -108,8 +116,14 @@ target_link_libraries(carfishlib
 # ------------------------------ carfish::system (the privileged, root side)
 if(CARFISHLIB_SYSTEM)
     add_library(carfishlib_system ${CARFISHLIB_TYPE}
+        include/carfish/system/dhcp.h
+        include/carfish/system/mirrorlinkgadget.h
         include/carfish/system/usbgadget.h
         include/carfish/system/wifihelper.h
+        src/system/dhcp.cpp
+        src/system/gadgetutil.cpp
+        src/system/gadgetutil_p.h
+        src/system/mirrorlinkgadget.cpp
         src/system/usbgadget.cpp
         src/system/wifihelper.cpp
     )
@@ -126,6 +140,7 @@ if(CARFISHLIB_TESTS)
 endif()
 if(CARFISHLIB_EXAMPLES)
     add_subdirectory(examples/minimal-phone)
+    add_subdirectory(examples/minimal-mirrorlink)
 endif()
 
 # ------------------------------------------------------------------ install

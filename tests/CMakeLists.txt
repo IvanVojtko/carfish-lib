@@ -34,3 +34,19 @@ target_include_directories(test_session_handshake PRIVATE ${CARFISHLIB_PROTO_GEN
 target_link_libraries(test_session_handshake carfish::lib PkgConfig::CARFISHLIB_DEPS Qt5::Test)
 set_target_properties(test_session_handshake PROPERTIES AUTOMOC ON)
 add_test(NAME session_handshake COMMAND test_session_handshake)
+
+# MirrorLink: the wire helpers, and a session against a scripted car on the
+# loopback interface (test_mirrorlink_session.cpp).
+foreach(name mirrorlink_vnc mirrorlink_upnp mirrorlink_session)
+    add_executable(test_${name} test_${name}.cpp)
+    target_link_libraries(test_${name} carfish::lib Qt5::Test)
+    set_target_properties(test_${name} PROPERTIES AUTOMOC ON)
+    add_test(NAME ${name} COMMAND test_${name})
+endforeach()
+
+if(CARFISHLIB_SYSTEM)
+    add_executable(test_dhcp test_dhcp.cpp)
+    target_link_libraries(test_dhcp carfish::system Qt5::Test)
+    set_target_properties(test_dhcp PROPERTIES AUTOMOC ON)
+    add_test(NAME dhcp COMMAND test_dhcp)
+endif()

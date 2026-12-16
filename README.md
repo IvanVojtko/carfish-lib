@@ -3,7 +3,9 @@
 The phone side of **Android Auto** for Linux phones, as a Qt library: the
 Android Auto Protocol (AAP), its TLS layer, and both ways of reaching the car —
 **USB** (Android Open Accessory over a FunctionFS gadget) and **wireless**
-(Bluetooth RFCOMM bootstrap, then WiFi + TCP).
+(Bluetooth RFCOMM bootstrap, then WiFi + TCP). For head units that speak
+**MirrorLink** instead, it also has the phone side of that protocol over USB
+(new, not yet tried in a car).
 
 It was split out of [Carfish](https://github.com/IvanVojtko/carfish), the
 Android Auto app for Sailfish OS, so that other projects can share the protocol
@@ -15,6 +17,8 @@ specific to each platform.
 > SYNC 4 (wireless) and a Hyundai Mobis unit (USB, and wireless through a
 > dongle); see [docs/head-units.md](docs/head-units.md) for other cars. The API
 > is young and may still change before 1.0 — see the [milestones](https://github.com/IvanVojtko/carfish-lib/milestones).
+> **MirrorLink** is implemented from the public specification and tested
+> against simulators only; see [docs/mirrorlink.md](docs/mirrorlink.md).
 
 ## What it covers
 
@@ -36,6 +40,17 @@ specific to each platform.
 | Wireless: WPP over BlueZ RFCOMM, WiFi join + routing via connman (root helper) | ✅ |
 | Guidance / system audio, H.265, multi-touch, WPP-over-TCP reconnect | ❌ planned |
 
+MirrorLink (the phone is the "MirrorLink Server"):
+
+| Area | Status |
+|---|---|
+| Discovery and control: SSDP, UPnP description, TmApplicationServer / TmClientProfile actions, events | 🟡 simulators only, awaits a car test |
+| Screen: VNC (RFB 3.8) with the MirrorLink extension messages, context information, ARGB 888 / RGB 565 | 🟡 (rendering is yours: plain images) |
+| Touch, multi-touch, knob / device / multimedia keys, the car's keyboard, night and driving mode | 🟡 |
+| USB: CDC-NCM network gadget, MirrorLink USB command, DHCP server (root helper) | 🟡 network part tested over veth; gadget switch not yet run on a phone |
+| Shown while driving (needs CCC certification, which this project has none of) | ❌ by design: parked only |
+| Audio over RTP, run-length / H.264 encodings, framebuffer scaling, MirrorLink over WiFi | ❌ not implemented |
+
 ## Layout
 
 ```
@@ -51,12 +66,18 @@ include/carfish/        public headers (namespace carfish)
   bluetoothpairer.h     answers the car's Bluetooth pairing request through BlueZ
   credentials.h         checks, generates and imports the phone's TLS certificate + key
   identitystore.h       generated + imported identities, fallback after a refusal
-  system/               root side: usbgadget.h (configfs/FunctionFS), wifihelper.h (connman)
+  mirrorlinksession.h   one MirrorLink server on the link to the car (UPnP + VNC)
+  mirrorlinkvnc.h, mirrorlinkupnp.h   MirrorLink wire formats (also usable on their own)
+  mirrorlinkgadgetclient.h   asks the root helper for the MirrorLink USB network
+  system/               root side: usbgadget.h (configfs/FunctionFS), wifihelper.h (connman),
+                        mirrorlinkgadget.h + dhcp.h (CDC-NCM network, DHCP server)
 proto/                  aap.proto, wireless.proto (protobuf-lite)
 src/                    implementation
-tools/                  fake_hu.py, hu_sim.py (head-unit simulators), usb-aoa-probe.sh
+tools/                  fake_hu.py, hu_sim.py (head-unit simulators), usb-aoa-probe.sh,
+                        fake_ml_hu.py + mirrorlink-netns-test.sh (MirrorLink)
 tests/                  unit tests (QtTest)
 examples/minimal-phone/ the smallest working phone side
+examples/minimal-mirrorlink/   the same for MirrorLink
 docs/                   technical documentation
 ```
 
@@ -64,7 +85,8 @@ Two libraries are built:
 
 * `carfish::lib` — everything the (unprivileged) application needs.
 * `carfish::system` — the root-side helpers: switching the USB gadget into
-  accessory mode and joining the car's WiFi / fixing routing through connman.
+  accessory mode (or into MirrorLink's network adapter, with its DHCP server)
+  and joining the car's WiFi / fixing routing through connman.
   You run these inside a small privileged service (see
   [docs/dbus-helper.md](docs/dbus-helper.md)).
 
@@ -105,6 +127,23 @@ session->start();
 
 Try it without a car: `python3 tools/fake_hu.py` plays a head unit over TCP.
 
+MirrorLink has its own session class and takes plain images instead of video
+(see [examples/minimal-mirrorlink](examples/minimal-mirrorlink/main.cpp) and
+[docs/integration.md](docs/integration.md#9-mirrorlink)):
+
+```cpp
+carfish::MirrorLinkSession::Config cfg;
+cfg.address = address;            // from MirrorLinkGadgetClient::ready(interface, address)
+cfg.interface = interface;
+cfg.friendlyName = "My Phone";
+auto *session = new carfish::MirrorLinkSession(cfg, new MyScreenStream, this);
+connect(session, &carfish::MirrorLinkSession::touch, myUi, &MyUi::touch);
+session->start();
+```
+
+Without a car: `build/examples/minimal-mirrorlink/carfish-minimal-mirrorlink`
+and `python3 tools/fake_ml_hu.py --url http://127.0.0.1:8080/description.xml`.
+
 ## Documentation
 
 Start at [docs/README.md](docs/README.md):
@@ -115,6 +154,8 @@ Start at [docs/README.md](docs/README.md):
 [AAP services](docs/aap-services.md) ·
 [USB transport](docs/transport-usb.md) ·
 [wireless transport](docs/transport-wireless.md) ·
+[MirrorLink](docs/mirrorlink.md) ·
+[MirrorLink transport](docs/transport-mirrorlink.md) ·
 [security & certificates](docs/security.md) ·
 [root helper D-Bus API](docs/dbus-helper.md) ·
 [head-unit notes](docs/head-units.md) ·
@@ -132,6 +173,14 @@ pair, and `carfish::IdentityStore` keeps both and switches to the other one when
 a head unit refuses a certificate (`Session::certificateRefused()`). See
 [docs/security.md](docs/security.md).
 
+MirrorLink's counterpart is certification by the Car Connectivity Consortium:
+a head unit shows an uncertified phone only while parked. The project ships no
+CCC key or certificate either, answers device attestation with "not available"
+and does not work around the car's driving lock
+([docs/security.md](docs/security.md#mirrorlink)). "MirrorLink" is a trademark
+of the CCC, used here only to say what the code talks to; this library is not
+MirrorLink-certified.
+
 ## Contributing
 
 Car reports are the most valuable contribution — see
@@ -145,6 +194,9 @@ projects: [F-Auto / AARE](https://github.com/malashhab/F-Auto) (phone side,
 Kotlin), [cargadgetd](https://github.com/mrcyjanek/cargadgetd) (FunctionFS
 accessory gadget), [aasdk](https://github.com/f1xpl/aasdk) /
 [OpenAuto](https://github.com/f1xpl/openauto) (head-unit side).
+MirrorLink follows the public specification (ETSI TS 103 544) and the field
+work of [mirror-link-pi](https://github.com/rsyrnicki/mirror-link-pi) (GPL-3.0),
+which found out what a real head unit needs beyond the specification.
 
 ## License
 

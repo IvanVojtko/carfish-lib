@@ -1,5 +1,7 @@
 #include "carfish/system/usbgadget.h"
 
+#include "gadgetutil_p.h"
+
 #include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
@@ -34,6 +36,9 @@
 
 namespace carfish {
 
+// File helpers, timed UDC writes and the one-session-at-a-time claim are
+// shared with the MirrorLink gadget (gadgetutil_p.h).
+using namespace gadgetutil;
 
 // ---- f_accessory ioctls (linux drivers/usb/gadget/function/f_accessory.h) ----
 // _IOW('M', n, char[256]) for the strings, _IO('M', 7) for the start flag.
@@ -50,95 +55,6 @@ static const char *kGadgetRoot = "/sys/kernel/config/usb_gadget";
 static const char *kUdcClass = "/sys/class/udc";
 static const char *kDefaultFfsDir = "/dev/usb-ffs/aa";
 
-// ---------------------------------------------------------------------------
-// small sysfs/file helpers
-// ---------------------------------------------------------------------------
-static bool writeFile(const QString &path, const QByteArray &data)
-{
-    QFile f(path);
-    if (!f.open(QIODevice::WriteOnly))
-        return false;
-    const bool ok = f.write(data) == data.size();
-    f.close();
-    return ok;
-}
-
-static bool writeStr(const QString &path, const QString &val)
-{
-    return writeFile(path, (val + QLatin1Char('\n')).toLatin1());
-}
-
-static QByteArray readFileRaw(const QString &path)
-{
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly))
-        return QByteArray();
-    return f.readAll();
-}
-
-static QString readTrim(const QString &path)
-{
-    return QString::fromLatin1(readFileRaw(path)).trimmed();
-}
-
-static void runCmd(const QString &program, const QStringList &args, int timeoutMs = 10000)
-{
-    QProcess p;
-    p.start(program, args);
-    p.waitForFinished(timeoutMs);
-}
-
-// Writing a gadget's UDC file (bind/unbind) can block inside the kernel; seen
-// in the field right after a car's AOA START on reconnect, which froze the
-// worker for good (no log, no restore, usb-moded left stopped). Do the write
-// on a throwaway thread and stop waiting after timeoutMs so we can report and
-// clean up instead. A write that never returns leaks its thread; while one is
-// outstanding g_udcStuck stays set and new attempts refuse to start (any
-// further UDC write would just queue behind the same kernel lock).
-static std::atomic_bool g_udcStuck{false};
-
-enum class UdcResult { Ok, Failed, TimedOut };
-
-static UdcResult writeUdc(const QString &gadget, const QString &value, int timeoutMs, qint64 *tookMs)
-{
-    QElapsedTimer t;
-    t.start();
-    if (g_udcStuck.load()) {
-        *tookMs = 0;
-        return UdcResult::TimedOut;
-    }
-    auto result = std::make_shared<std::promise<bool>>();
-    std::future<bool> done = result->get_future();
-    const QString path = gadget + QStringLiteral("/UDC");
-    g_udcStuck.store(true);
-    std::thread([result, path, value] {
-        const bool ok = writeStr(path, value);
-        g_udcStuck.store(false);
-        result->set_value(ok);
-    }).detach();
-    const bool finished = done.wait_for(std::chrono::milliseconds(timeoutMs)) == std::future_status::ready;
-    *tookMs = t.elapsed();
-    if (!finished)
-        return UdcResult::TimedOut; // g_udcStuck stays set until the write returns
-    return done.get() ? UdcResult::Ok : UdcResult::Failed;
-}
-
-static bool serviceActive(const QString &unit)
-{
-    QProcess p;
-    p.start(QStringLiteral("systemctl"), { QStringLiteral("is-active"), QStringLiteral("--quiet"), unit });
-    p.waitForFinished(5000);
-    return p.exitCode() == 0;
-}
-
-static bool serviceEnabled(const QString &unit)
-{
-    QProcess p;
-    p.start(QStringLiteral("systemctl"), { QStringLiteral("is-enabled"), QStringLiteral("--quiet"), unit });
-    p.waitForFinished(5000);
-    return p.exitCode() == 0;   // enabled / static / alias / indirect
-}
-
 // The phone's own USB vendor id. Our accessory gadget is 18d1:2d00, and
 // usb-moded only ever rewrites idProduct, never idVendor, so a session that
 // ended without a clean restore (or a quick second attempt that snapshotted our
@@ -148,15 +64,6 @@ static bool serviceEnabled(const QString &unit)
 // Android Auto (seen with a Hyundai i30N and a Ford). Source of truth: the
 // Android vendor property (MediaTek: vendor.usb.vid=0x0E8D), else the first
 // non-18d1 id this helper saw on the gadget.
-static QString cmdOutput(const QString &program, const QStringList &args, int timeoutMs = 3000)
-{
-    QProcess p;
-    p.start(program, args);
-    if (!p.waitForFinished(timeoutMs))
-        return QString();
-    return QString::fromLatin1(p.readAllStandardOutput()).trimmed();
-}
-
 static bool isGoogleVendor(const QString &id)
 {
     return id.contains(QLatin1String("18d1"), Qt::CaseInsensitive);
@@ -819,6 +726,12 @@ void UsbGadgetWorker::resetLeftoverAccessory(const QString &gadget)
 
 void UsbGadgetWorker::run()
 {
+    // The MirrorLink gadget rebuilds the same configfs gadget: one at a time.
+    if (!claim("Android Auto")) {
+        emit failed(QStringLiteral("the phone's USB is in use for %1; stop that first").arg(claimedBy()));
+        return;
+    }
+    struct Release { ~Release() { release(); } } releaseClaim;
     m_gadget = findGadget();
     if (m_gadget.isEmpty()) {
         emit failed(QStringLiteral("no configfs USB gadget (/sys/kernel/config/usb_gadget)"));
@@ -962,7 +875,7 @@ void UsbGadget::start()
         return;
     // An earlier attempt is still blocked in the kernel: a new one would block
     // behind it, so say so instead of failing silently.
-    bool oldStuck = g_udcStuck.load();
+    bool oldStuck = udcStuck();
     for (const QPointer<UsbGadgetWorker> &w : m_abandoned)
         if (w && w->isRunning())
             oldStuck = true;
@@ -1101,7 +1014,8 @@ QString UsbGadget::udcState() const
 // Our own sessions unbind/rebind the controller, which looks just like a replug.
 bool UsbGadget::recentGadgetWork() const
 {
-    return m_lastGadgetWork.isValid() && m_lastGadgetWork.elapsed() < 10000;
+    return (m_lastGadgetWork.isValid() && m_lastGadgetWork.elapsed() < 10000)
+        || msSinceWork() < 10000; // the MirrorLink gadget's switching
 }
 
 void UsbGadget::checkCable()
@@ -1126,7 +1040,9 @@ void UsbGadget::checkCable()
     }
     if (old != detached || state != QLatin1String("configured"))
         return;
-    if (busy() || recentGadgetWork())
+    // While another gadget session (MirrorLink) holds the USB, "configured"
+    // is its doing, not a new cable.
+    if (busy() || recentGadgetWork() || !claimedBy().isEmpty())
         return;
     emit log(QStringLiteral("usb: cable plugged into a USB host"));
     emit cablePlugged();

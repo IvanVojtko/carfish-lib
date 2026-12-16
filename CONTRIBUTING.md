@@ -10,7 +10,9 @@ head unit, the connection (USB / wireless / dongle), what works and what does
 not, and the relevant part of the log: from `transport connected` (or the
 `WPP rx` lines for wireless) to `session failed … last messages`.
 The lines `Head unit protocol`, `head unit services`, `head unit sensors` and
-`video config` are especially useful.
+`video config` are especially useful. For MirrorLink: everything from
+`MirrorLink server on` on, with the helper's `usb:` and `dhcp:` lines, and the
+profile that worked ([docs/head-units.md](docs/head-units.md#mirrorlink)).
 
 **Scrub logs first.** Remove GPS coordinates and place names, Bluetooth MAC
 addresses, WiFi names (SSIDs), IP addresses you consider private, phone
@@ -40,6 +42,10 @@ numbers and contact names. Never post certificates or keys.
 
 * **Never** add Google key material, certificates, or code from Google apps
   (decompiled or otherwise). Describe behaviour in your own words and code.
+* The same for MirrorLink: no keys or certificates of the Car Connectivity
+  Consortium or of a phone or car maker, nothing that fakes device attestation
+  or application certification, and no copy of the ETSI specification (it is
+  public; cite the clause).
 * Contributions are accepted under the project's licence (see README).
 
 ## Commit messages

@@ -8,6 +8,7 @@ labels: head-unit
 **Car and head unit**
 - Make / model / year:
 - Head unit (if known, e.g. "SYNC 4", "MIB3", aftermarket model):
+- Protocol: Android Auto / MirrorLink
 - Connection: USB / wireless / wireless dongle (which):
 
 **Phone side**
@@ -36,3 +37,7 @@ video config …
 …
 session failed: … last messages: …
 ```
+
+For MirrorLink: the lines from `MirrorLink server on …` on (`the car is: …`,
+`the car's display`, `the car's controls`, the profile in use), and the
+helper's `usb:` / `dhcp:` lines.

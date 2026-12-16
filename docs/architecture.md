@@ -26,6 +26,10 @@
                              └─────────────────────────────────────────────┘
 ```
 
+The diagram is Android Auto. MirrorLink has the same split — application,
+`carfish::lib`, root helper — with other classes: see [MirrorLink](#mirrorlink)
+below.
+
 ## Layers
 
 | Layer | Classes | Notes |
@@ -54,12 +58,54 @@ Android Open Accessory start and rebuild the USB gadget as an accessory. It
 emits `ready(ffsDir)`; the application creates `UsbFfsTransport(ffsDir)` and a
 `Session`. See [transport-usb.md](transport-usb.md).
 
+**MirrorLink.** A different protocol on a different transport, with no shared
+session code: see [MirrorLink](#mirrorlink).
+
 **Testing.** `TcpTransport::server(5277)` listens like Android's developer
 "head unit server"; `tools/fake_hu.py` or a Desktop Head Unit connects to it.
 
 From there the session is the same on every transport: version exchange, TLS,
 service discovery, channel setup, then streaming. See
 [aap-session.md](aap-session.md).
+
+## MirrorLink
+
+```
+ application (yours)                         carfish::lib                              car
+┌────────────────────────┐   ┌─────────────────────────────────────────────┐
+│ UI renderer            │──►│ ScreenStream ─┐  MirrorLinkSession          │
+│ (ScreenStream: images) │   │               │   SSDP   (UDP 1900)   ◄────►│  head unit
+│ touch / keys / modes   │◄──│ signals ◄─────┤   HTTP: description, SOAP,  │  (many short
+│                        │   │               │         events        ◄────►│  connections)
+│                        │   │               └─► VNC server          ◄────►│
+│                        │   │   MirrorLinkGadgetClient (asks for the      │
+│                        │   │   USB network)                              │
+└────────────────────────┘   └───────────────┬─────────────────────────────┘
+                                             │ system D-Bus
+                             ┌───────────────▼─────────────────────────────┐
+                             │ carfish::system (in a root helper)          │
+                             │   MirrorLinkGadget: CDC-NCM gadget, USB     │
+                             │   command, interface address, DHCP server   │
+                             └─────────────────────────────────────────────┘
+```
+
+| Layer | Classes | Notes |
+|---|---|---|
+| Wire format | `mirrorlink::` functions in `mirrorlinkvnc.h`, `mirrorlinkupnp.h`; `dhcp::` in `system/dhcp.h` | Pure functions of bytes and text. See [mirrorlink.md](mirrorlink.md). |
+| Protocol | `MirrorLinkSession` | One per link to the car. Owns the SSDP socket, the HTTP and VNC servers and the application / event state. No TLS, no certificates. |
+| Media seam | `ScreenStream` (in `streams.h`) | Plain images; the session converts to the car's pixel format. No audio. |
+| Bring-up | `MirrorLinkGadgetClient` | Produces an interface name and an address. |
+| Root side | `MirrorLinkGadget` + D-Bus adaptor | See [transport-mirrorlink.md](transport-mirrorlink.md). |
+
+`MirrorLinkGadgetClient::start()` asks the root helper to turn the USB gadget
+into a network adapter; it emits `ready(interface, address)`. The application
+creates a `MirrorLinkSession` on that address with its `ScreenStream`. The
+session has no end of its own (the car makes many connections and may start
+over at any time): shut it down when the cable goes or the user leaves.
+`MirrorLinkSession` takes ownership of its stream, as `Session` does, but
+starts and stops the **same** stream each time the car connects to the screen.
+Everything runs on the owning thread; `MirrorLinkGadget` works in a worker
+thread like `UsbGadget`.
 
 ## Objects and ownership
 
@@ -95,7 +141,9 @@ not shown). The session adds a stats line every 10 s while running
 (messages received, frames sent / acknowledged / dropped, transport health) and,
 when it fails, the last dozen non-media messages each way. Qt logging
 categories: `aap.session`, `aap.framer`, `aap.tls`, `aap.tcp`, `aap.usb.ffs`,
-`aap.bluetooth`, `aap.wpp`.
+`aap.bluetooth`, `aap.wpp`, `mirrorlink.session`. A MirrorLink head unit repeats
+itself every few seconds while it is not satisfied, so each kind of line is
+logged three times and then every 25th time.
 
 When you ask users for logs, ask them to remove location data, MAC addresses and
 WiFi names first ([CONTRIBUTING.md](../CONTRIBUTING.md)).
@@ -112,3 +160,4 @@ other distributions (see the [milestones](https://github.com/IvanVojtko/carfish-
 | `WifiHelper` | connman (Sailfish OS); NetworkManager is not supported yet |
 | `UsbGadget` | a configfs gadget managed by usb-moded, a kernel with `f_accessory` for AOA start detection, `defaultuser` as the device user (configurable) |
 | `UsbFfsTransport` | FunctionFS |
+| `MirrorLinkGadget` | the same configfs gadget and usb-moded as `UsbGadget`, a kernel with `f_ncm` (CDC-NCM); FunctionFS for the MirrorLink USB command |

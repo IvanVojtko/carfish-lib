@@ -103,11 +103,37 @@ the car (`Session::reachedCar()`), which persists the choice in
 `dir/identity-choice`. With only the generated identity, `refused()` changes
 nothing: the user has to import one the head unit accepts.
 
+## MirrorLink
+
+MirrorLink has no encryption and no authentication of its own: the
+specification leaves both to the link (a USB cable) and mandates VNC security
+type "None". What the library does about it:
+
+* **The servers listen only on the address of the link to the car**
+  (`MirrorLinkSession::Config::address`), never on all interfaces. Anyone who
+  can reach that address can see the picture and send touches, so only run a
+  session on a network that is the car's alone, as the USB network is.
+* **SSDP searches are answered only from the car's /24.** The SSDP socket
+  itself hears every interface.
+* **Typed text is not logged** (`textInput()`).
+
+Certification is MirrorLink's counterpart of the certificate problem above. A
+head unit shows an application while driving only if it is certified: the phone
+proves its software with a device key whose certificate chains to the CCC
+(device attestation, DAP), and applications carry CCC-issued certificates. The
+CCC has wound down. This project **ships, extracts and embeds no CCC or
+manufacturer key or certificate**, answers attestation requests truthfully with
+"not available", claims no application certificate, and does nothing to get
+around the car's driving lock. The consequence is the one the specification
+intends: the picture is shown while parked and hidden while driving. Do not
+submit code that fakes attestation or certification.
+
 ## The root helper
 
-The privileged helper ([dbus-helper.md](dbus-helper.md)) exposes two fixed jobs
-on the system bus: joining the car's WiFi (plus routing) and switching the USB
-gadget. It runs no commands supplied by callers. It does **not** currently
+The privileged helper ([dbus-helper.md](dbus-helper.md)) exposes a few fixed
+jobs on the system bus: joining the car's WiFi (plus routing), switching the USB
+gadget to an Android Auto accessory, and switching it to MirrorLink's network
+(with its address and DHCP server). It runs no commands supplied by callers. It does **not** currently
 check who calls it: any local process allowed by the D-Bus policy can ask it to
 join a WiFi network or switch the gadget. On a single-user phone that is
 acceptable; restricting callers is planned ([#44](https://github.com/IvanVojtko/carfish-lib/issues/44)).
