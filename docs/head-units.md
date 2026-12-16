@@ -14,6 +14,7 @@ Status: ✅ confirmed working · 🟡 partly / fix awaiting a car test · ❌ no
 | Hyundai i30N via an AAWireless dongle | 1.0 | wireless (dongle) | ✅ | Same application-level requirements as wired. |
 | Skoda (protocol 1.4) | 1.4 | USB | 🟡 | Ignored a 17 KB service discovery request split into two fragments, pinged, then dropped the link. Control messages are now always one frame (icons re-encoded smaller). |
 | Peugeot 508, NAC Wave 4 (2019) | – | USB | 🟡 | Advertises no Android Auto UUID over Bluetooth: wired only. First USB session worked; reconnects hung in a blocking UDC unbind → timed UDC writes. |
+| SmartScreen Tcar (aftermarket screen) | 1.7 | wireless (WPP 1.0) | 🟡 | 1280×720 with a 245 px height margin (visible 1280×475, about 2.7:1). Declares a 1280×720 touch panel but reports visible-area pixels: taps landed up to 160 px too high near the bottom until the frame-sized-panel touch rule (fix awaiting a car test). |
 | OpenAuto / aasdk / Crankshaft | – | USB, TCP, WPP | – | Accept a self-signed phone certificate. OpenAuto-based WPP reads one message per socket read: space WPP messages (≥ 120 ms). |
 
 ## Behaviour families

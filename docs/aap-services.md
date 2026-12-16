@@ -118,12 +118,29 @@ The car reports coordinates in some source resolution that covers the
   same aspect ratio (±1 %) → the car really reports visible-area pixels, map
   1:1 (Ford SYNC 4: declares 1200×1244, visible area 1042×1080 — scaling by the
   panel lands every tap short of the far edge);
+* a declared panel exactly the frame size, on an axis where the frame has a
+  margin → the car copied its video config into the panel and reports
+  visible-area pixels, map 1:1 (SmartScreen Tcar: 1280×720 panel and frame,
+  245 px height margin, touches stop at y 475 — scaling 720 onto 475 put taps
+  up to 160 px above the finger). If a touch on that axis lands past the
+  visible area, the axis switches to the declared panel for the session;
 * otherwise the declared panel, scaled onto the visible area;
 * if a coordinate ever exceeds the declared panel, that axis switches to the
   visible area for the rest of the session.
 
 `position = raw × visible / source + margin`, clamped to the visible area, and
 emitted as `touch(action, pos)` in video-frame pixels.
+Every pointer of a report is checked against these rules before the action's
+pointer is mapped. The rules live in `include/carfish/touchmapper.h`;
+`tests/test_touchmapper.cpp` covers each logged head unit and every case of
+F-Auto's `TouchMapperTest`.
+
+For a head unit these rules get wrong, `Session::setScreenAdjust()` takes the
+user's own margins (per side, replacing the car's) and a forced touch source
+(`TouchMapper::Source`: visible area, declared panel or video frame). It
+applies to a running stream at once. `carIdentified()` names the car and
+`screenReported()` gives what the car said, so an application can keep the
+adjustment per car and show the car's own values next to it.
 
 ## Sensors (car → phone)
 

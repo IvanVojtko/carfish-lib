@@ -18,6 +18,12 @@ target_link_libraries(test_session_bluetooth carfish::lib PkgConfig::CARFISHLIB_
 set_target_properties(test_session_bluetooth PROPERTIES AUTOMOC ON)
 add_test(NAME session_bluetooth COMMAND test_session_bluetooth)
 
+# The touch mapping rules (header only), against the head units we have logs from.
+add_executable(test_touchmapper test_touchmapper.cpp)
+target_link_libraries(test_touchmapper carfish::headers Qt5::Test)
+set_target_properties(test_touchmapper PROPERTIES AUTOMOC ON)
+add_test(NAME touchmapper COMMAND test_touchmapper)
+
 add_executable(test_credentials test_credentials.cpp)
 target_link_libraries(test_credentials carfish::lib Qt5::Test PkgConfig::CARFISHLIB_DEPS)
 set_target_properties(test_credentials PROPERTIES AUTOMOC ON)

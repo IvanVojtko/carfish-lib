@@ -1,0 +1,143 @@
+#pragma once
+
+#include <QPointF>
+#include <QRect>
+#include <QSize>
+#include <QtGlobal>
+
+namespace carfish {
+
+// Turns a head unit's touch reports into video-frame pixels.
+//
+// The head unit shows only the visible part of the frame (the frame minus its
+// margins) and reports touches in some source resolution covering that part.
+// Which resolution it is, per axis (after F-Auto's TouchMapper, plus the
+// frame-sized panel case):
+//   * no declared panel (0 or negative) -> the visible area (Hyundai GEN5);
+//   * a declared panel larger than the visible area on BOTH axes and of the
+//     same shape (+-1%) -> the head unit really reports visible-area pixels,
+//     map 1:1 (Ford SYNC 4: 1200x1244 panel, visible 1042x1080);
+//   * a declared panel exactly the frame size, on an axis where the frame has
+//     a margin -> the head unit copied its video config into the panel and
+//     reports visible-area pixels (SmartScreen Tcar: 1280x720 panel and frame,
+//     245 px height margin, touches stop at y 475). A touch past the visible
+//     area proves otherwise, and the axis grows to the panel;
+//   * otherwise the declared panel, scaled onto the visible area (smaller or
+//     larger than the visible area alike).
+// A coordinate past the declared panel proves the panel too small, and that
+// axis falls back to the visible area. The result is clamped to the visible
+// area, so a stray report never lands in a margin.
+//
+// For a head unit these rules get wrong, the user can force the source
+// instead (Source): then nothing is guessed and no touch changes it.
+class TouchMapper
+{
+public:
+    enum Source {
+        Auto,        // the rules above
+        VisibleArea, // visible-area pixels, 1:1 from the visible area's corner
+        Panel,       // the declared panel, scaled onto the visible area
+        Frame,       // video-frame pixels: no scaling, no offset
+    };
+
+    TouchMapper() = default;
+    TouchMapper(const QSize &panel, const QSize &frame, const QRect &visible, Source forced = Auto)
+        : m_visible(visible.isValid() ? visible : QRect(QPoint(), frame))
+        , m_declX(panel.width())
+        , m_declY(panel.height())
+        , m_forced(forced != Auto)
+        , m_frame(forced == Frame)
+    {
+        const int visW = visibleWidth();
+        const int visH = visibleHeight();
+        if (forced == VisibleArea || forced == Frame || (forced == Panel && (m_declX <= 0 || m_declY <= 0))) {
+            m_srcX = visW;
+            m_srcY = visH;
+            return;
+        }
+        if (forced == Panel) {
+            m_srcX = m_declX;
+            m_srcY = m_declY;
+            return;
+        }
+        const bool visiblePixels = m_declX > visW && m_declY > visH
+                && aspectClose(m_declX, m_declY, visW, visH);
+        m_srcX = source(m_declX, visW, frame.width(), visiblePixels, &m_growX);
+        m_srcY = source(m_declY, visH, frame.height(), visiblePixels, &m_growY);
+    }
+
+    bool isNull() const { return m_srcX <= 0 || m_srcY <= 0; }
+    int sourceWidth() const { return m_srcX; }
+    int sourceHeight() const { return m_srcY; }
+
+    // Learns from one reported coordinate (every pointer of a report, before
+    // mapping any). True when the source resolution changed.
+    bool observe(qint64 x, qint64 y)
+    {
+        if (m_forced)
+            return false;
+        const int srcX = m_srcX, srcY = m_srcY;
+        if (m_growX && x > visibleWidth()) {
+            m_growX = false;
+            m_srcX = m_declX;
+        }
+        if (m_growY && y > visibleHeight()) {
+            m_growY = false;
+            m_srcY = m_declY;
+        }
+        if (m_declX > 0 && m_srcX == m_declX && x > m_declX)
+            m_srcX = visibleWidth();
+        if (m_declY > 0 && m_srcY == m_declY && y > m_declY)
+            m_srcY = visibleHeight();
+        return m_srcX != srcX || m_srcY != srcY;
+    }
+
+    // A reported coordinate in video-frame pixels.
+    QPointF map(qint64 x, qint64 y) const
+    {
+        const qreal l = m_visible.x(), t = m_visible.y();
+        const qreal w = visibleWidth(), h = visibleHeight();
+        if (m_frame)
+            return QPointF(qBound(l, qreal(x), l + w), qBound(t, qreal(y), t + h));
+        return QPointF(qBound(l, x * w / qMax(1, m_srcX) + l, l + w),
+                       qBound(t, y * h / qMax(1, m_srcY) + t, t + h));
+    }
+
+private:
+    int visibleWidth() const { return qMax(1, m_visible.width()); }
+    int visibleHeight() const { return qMax(1, m_visible.height()); }
+
+    static int source(int decl, int vis, int frame, bool visiblePixels, bool *grow)
+    {
+        *grow = false;
+        if (decl <= 0 || visiblePixels)
+            return vis;
+        if (decl == frame && frame > vis) {
+            *grow = true;
+            return vis;
+        }
+        return decl;
+    }
+
+    // Two rectangles share an aspect ratio within ~1%.
+    static bool aspectClose(int aw, int ah, int bw, int bh)
+    {
+        if (ah <= 0 || bh <= 0)
+            return false;
+        const qreal a = qreal(aw) / ah;
+        const qreal b = qreal(bw) / bh;
+        return qAbs(a - b) <= 0.01 * b;
+    }
+
+    QRect m_visible;
+    int m_declX = 0;
+    int m_declY = 0;
+    int m_srcX = 0;
+    int m_srcY = 0;
+    bool m_growX = false;
+    bool m_growY = false;
+    bool m_forced = false;
+    bool m_frame = false;
+};
+
+} // namespace carfish

@@ -677,6 +677,13 @@ void Session::onServiceDiscovery(const QByteArray &body)
     log(tr("Car: %1 %2, head unit %3 %4")
             .arg(QString::fromStdString(resp.make()), QString::fromStdString(resp.model()),
                  QString::fromStdString(resp.head_unit_make()), QString::fromStdString(resp.head_unit_model())));
+    {
+        const QString car = (QString::fromStdString(resp.make()) + QLatin1Char(' ')
+                             + QString::fromStdString(resp.model())).simplified();
+        const QString hu = (QString::fromStdString(resp.head_unit_make()) + QLatin1Char(' ')
+                            + QString::fromStdString(resp.head_unit_model())).simplified();
+        emit carIdentified(hu.isEmpty() ? car : car.isEmpty() ? hu : car + QStringLiteral(" (") + hu + QLatin1Char(')'));
+    }
 
     // One line listing everything the head unit offers (what we use and what
     // we don't), so a log from a user's car answers "does it support X?".
@@ -1289,9 +1296,13 @@ void Session::onMediaConfig(ChannelInfo &ch, quint8 channel, const QByteArray &b
     if (ch.configIndex < ch.videoModes.size()) {
         const VideoMode &mode = ch.videoModes[ch.configIndex];
         ch.videoSize = mode.size;
-        ch.contentRect = mode.contentRect;
-        ch.contentInsets = mode.contentInsets;
         ch.density = mode.density;
+        const QRect r = mode.contentRect;
+        emit screenReported(mode.size,
+                            QMargins(r.left(), r.top(), mode.size.width() - r.right() - 1,
+                                     mode.size.height() - r.bottom() - 1),
+                            declaredTouchPanel());
+        applyScreenLayout(ch);
         // 60 fps readback + software conversion is too slow on phones; the
         // HU accepts fewer frames than announced.
         ch.fps = qMin(mode.fps, 30);
@@ -1422,17 +1433,71 @@ void Session::onUiConfigUpdate(ChannelInfo &ch, quint8 channel, const QByteArray
         VideoMode &mode = ch.videoModes[ch.configIndex];
         layoutFrame(mode.size, mode.widthMargin, mode.heightMargin, &ui,
                     &mode.contentRect, &mode.contentInsets);
-        if (mode.contentRect != ch.contentRect) {
-            m_touchSrcX = m_touchSrcY = 0; // the visible area moved: work the touch source out again
-        }
-        ch.contentRect = mode.contentRect;
-        ch.contentInsets = mode.contentInsets;
-        if (ch.started)
+        if (applyScreenLayout(ch) && ch.started)
             m_video->updateLayout(videoFormat(ch));
     }
     UpdateUiConfigReply reply;
     *reply.mutable_ui_config() = ui;
     send(channel, MEDIA_UPDATE_UI_CONFIG_REPLY, reply.SerializeAsString());
+}
+
+// The chosen mode's layout as the head unit describes it, with the user's
+// ScreenAdjust on top. True when the UI area changed.
+bool Session::applyScreenLayout(ChannelInfo &ch)
+{
+    if (ch.configIndex >= ch.videoModes.size())
+        return false;
+    const VideoMode &mode = ch.videoModes[ch.configIndex];
+    QRect rect = mode.contentRect;
+    QMargins insets = mode.contentInsets;
+    if (m_adjust.overrideMargins) {
+        const QMargins &m = m_adjust.margins;
+        const QPair<int, int> h = clampSides(mode.size.width(), quint32(qMax(0, m.left())), quint32(qMax(0, m.right())));
+        const QPair<int, int> v = clampSides(mode.size.height(), quint32(qMax(0, m.top())), quint32(qMax(0, m.bottom())));
+        rect = QRect(h.first, v.first, mode.size.width() - h.first - h.second,
+                     mode.size.height() - v.first - v.second);
+        const QPair<int, int> ih = clampSides(rect.width(), quint32(insets.left()), quint32(insets.right()));
+        const QPair<int, int> iv = clampSides(rect.height(), quint32(insets.top()), quint32(insets.bottom()));
+        insets = QMargins(ih.first, iv.first, ih.second, iv.second);
+    }
+    // The touch source is worked out again on the next touch.
+    m_touch = TouchMapper();
+    if (rect == ch.contentRect && insets == ch.contentInsets)
+        return false;
+    ch.contentRect = rect;
+    ch.contentInsets = insets;
+    return true;
+}
+
+// The touch panel the head unit declared for the main display (empty if none).
+QSize Session::declaredTouchPanel() const
+{
+    for (auto it = m_channels.constBegin(); it != m_channels.constEnd(); ++it) {
+        if (it->kind == Kind::Input && !it->touchSize.isEmpty())
+            return it->touchSize;
+    }
+    return QSize();
+}
+
+void Session::setScreenAdjust(const ScreenAdjust &adjust)
+{
+    if (adjust == m_adjust)
+        return;
+    m_adjust = adjust;
+    static const char *const kTouch[] = { "automatic", "visible area", "touch panel", "video frame" };
+    const QMargins &m = adjust.margins;
+    log(tr("screen adjustment: margins %1, touch %2")
+            .arg(adjust.overrideMargins ? QStringLiteral("l%1 t%2 r%3 b%4").arg(m.left()).arg(m.top())
+                                                  .arg(m.right()).arg(m.bottom())
+                                        : tr("from the car"))
+            .arg(QLatin1String(kTouch[qBound(0, int(adjust.touch), 3)])));
+    if (m_videoChannel < 0)
+        return;
+    ChannelInfo &ch = m_channels[quint8(m_videoChannel)];
+    if (!ch.videoSize.isValid())
+        return;
+    if (applyScreenLayout(ch) && ch.started)
+        m_video->updateLayout(videoFormat(ch));
 }
 
 VideoFormat Session::videoFormat(const ChannelInfo &ch) const
@@ -1948,16 +2013,6 @@ void Session::sendEnergyForecast()
     }
 }
 
-// Two rectangles share an aspect ratio within ~1% (F-Auto TouchMapper heuristic).
-static bool aspectClose(int aw, int ah, int bw, int bh)
-{
-    if (ah <= 0 || bh <= 0)
-        return false;
-    const qreal a = qreal(aw) / ah;
-    const qreal b = qreal(bw) / bh;
-    return qAbs(a - b) <= 0.01 * b;
-}
-
 void Session::onInput(const ChannelInfo &ch, const QByteArray &body)
 {
     InputReport report;
@@ -1986,49 +2041,33 @@ void Session::onInput(const ChannelInfo &ch, const QByteArray &body)
     const TouchEvent &t = report.touch_event();
     if (t.pointers_size() == 0)
         return;
-    // Single touch: follow the pointer the action refers to.
-    const int idx = qBound(0, int(t.action_index()), t.pointers_size() - 1);
-    const Pointer &p = t.pointers(idx);
-
     if (m_videoChannel < 0)
         return;
     const ChannelInfo &video = m_channels[quint8(m_videoChannel)];
-    // Port of F-Auto's TouchMapper. The head unit reports touches in some source
-    // resolution covering the *visible* area (the video frame minus its margins,
-    // == contentRect). Work out that source extent per axis:
-    //   * no declared touch panel        -> the visible area;
-    //   * a declared panel larger than the visible area on BOTH axes AND the same
-    //     aspect ratio (e.g. Ford SYNC 4) -> the HU actually reports visible-area
-    //     pixels, so map 1:1 + margin. Scaling by the larger declared panel here
-    //     lands every tap SHORT of the far edge — this was the "touch way off" bug;
-    //   * otherwise the declared panel, scaled into the visible area.
-    // A runtime guard latches to the visible area if a coordinate ever exceeds the
-    // declared panel (proving that value is too small). The result is clamped to
-    // the visible area; the application draws its UI at contentRect, so a
-    // frame-space point lands on the matching UI pixel.
+    // The application draws its UI at contentRect, so a frame-space point
+    // lands on the matching UI pixel. How the head unit's coordinates map
+    // there: touchmapper.h.
     const QRect content = video.contentRect.isValid() ? video.contentRect
                                                       : QRect(QPoint(), video.videoSize);
-    const int visW = qMax(1, content.width());
-    const int visH = qMax(1, content.height());
-    const int declX = ch.touchSize.width();
-    const int declY = ch.touchSize.height();
-    const bool visiblePixels = declX > visW && declY > visH
-            && aspectClose(declX, declY, visW, visH);
-    if (m_touchSrcX <= 0) {
-        m_touchSrcX = (declX > 0 && !visiblePixels) ? declX : visW;
-        m_touchSrcY = (declY > 0 && !visiblePixels) ? declY : visH;
+    if (m_touch.isNull())
+        m_touch = TouchMapper(ch.touchSize, video.videoSize, content, m_adjust.touch);
+    // Every pointer teaches the mapper before any is mapped.
+    for (const Pointer &q : t.pointers()) {
+        if (m_touch.observe(q.x(), q.y()))
+            log(tr("touch (%1,%2) is outside what the %3x%4 panel suggested: now mapping from %5x%6")
+                    .arg(q.x()).arg(q.y()).arg(ch.touchSize.width()).arg(ch.touchSize.height())
+                    .arg(m_touch.sourceWidth()).arg(m_touch.sourceHeight()));
     }
-    if (declX > 0 && m_touchSrcX == declX && p.x() > declX) m_touchSrcX = visW;
-    if (declY > 0 && m_touchSrcY == declY && p.y() > declY) m_touchSrcY = visH;
-    const QPointF pos(
-        qBound<qreal>(content.x(), p.x() * qreal(visW) / m_touchSrcX + content.x(), content.x() + visW),
-        qBound<qreal>(content.y(), p.y() * qreal(visH) / m_touchSrcY + content.y(), content.y() + visH));
+    // Single touch: follow the pointer the action refers to.
+    const int idx = qBound(0, int(t.action_index()), t.pointers_size() - 1);
+    const Pointer &p = t.pointers(idx);
+    const QPointF pos = m_touch.map(p.x(), p.y());
 
     switch (t.action()) {
     case TOUCH_DOWN:
         log(tr("touch down raw(%1,%2) panel=%3x%4 src=%5x%6 content=%7,%8 %9x%10 -> (%11,%12)")
-                .arg(p.x()).arg(p.y()).arg(declX).arg(declY)
-                .arg(m_touchSrcX).arg(m_touchSrcY)
+                .arg(p.x()).arg(p.y()).arg(ch.touchSize.width()).arg(ch.touchSize.height())
+                .arg(m_touch.sourceWidth()).arg(m_touch.sourceHeight())
                 .arg(content.x()).arg(content.y())
                 .arg(content.width()).arg(content.height())
                 .arg(int(pos.x())).arg(int(pos.y())));

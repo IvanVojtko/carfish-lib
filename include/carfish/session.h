@@ -4,6 +4,7 @@
 #include "framer.h"
 #include "navigation.h"
 #include "streams.h"
+#include "touchmapper.h"
 
 #include <QHash>
 #include <QImage>
@@ -66,6 +67,23 @@ public:
     enum TouchAction { TouchDown, TouchUp, TouchMove };
     Q_ENUM(TouchAction)
 
+    // A user's correction for a head unit that describes its screen wrongly
+    // (the UI cut off or off-centre, taps landing beside the finger).
+    struct ScreenAdjust {
+        // Replace the margins the head unit sent: per side, in pixels of the
+        // video frame. Its content insets still apply inside the new area.
+        bool overrideMargins = false;
+        QMargins margins;
+        // How the head unit's touch coordinates map (TouchMapper::Source).
+        TouchMapper::Source touch = TouchMapper::Auto;
+
+        bool operator==(const ScreenAdjust &o) const
+        {
+            return overrideMargins == o.overrideMargins && margins == o.margins && touch == o.touch;
+        }
+        bool operator!=(const ScreenAdjust &o) const { return !(*this == o); }
+    };
+
     // PhoneStatus call states for updateCall().
     enum CallState { CallInCall = 1, CallOnHold = 2, CallInactive = 3, CallIncoming = 4,
                      CallConferenced = 5, CallMuted = 6 };
@@ -111,6 +129,11 @@ public:
     // it). Needed for the cluster's battery-at-arrival forecast; 0 = unknown.
     void setBatteryCapacityKwh(double kwh) { m_batteryKwh = kwh; }
 
+    // Applies at once to a running stream (VideoStream::updateLayout()), so a
+    // user can adjust while watching the car screen; kept for the next one.
+    void setScreenAdjust(const ScreenAdjust &adjust);
+    ScreenAdjust screenAdjust() const { return m_adjust; }
+
     // Tells the car whether the passkey/PIN it sent (bluetoothAuthenticationData())
     // matched the phone's own pairing. Sent once per authentication data, never
     // unasked, and only to head units of protocol 1.5 or newer; false when not
@@ -121,6 +144,13 @@ signals:
     void stateChanged(const QString &state);
     void logMessage(const QString &line);
     void finished(const QString &reason);
+    // The car answered service discovery: "Make Model (head unit make model)",
+    // e.g. to keep settings per car. Emitted before any video is set up.
+    void carIdentified(const QString &name);
+    // The video mode the car chose, as the car itself describes it (before any
+    // ScreenAdjust): the frame, its margins per side, and the declared touch
+    // panel (empty if none).
+    void screenReported(const QSize &frame, const QMargins &margins, const QSize &touchPanel);
     // The head unit refused the phone's certificate: it answered AUTH_COMPLETE
     // with an error status, sent a TLS alert about the certificate, or hung up
     // during the TLS handshake after TLS bytes were exchanged (what certified
@@ -223,6 +253,8 @@ private:
     void retryVideoFocus(const QString &why); // only until the head unit has shown us once
     void onUiConfigUpdate(ChannelInfo &ch, quint8 channel, const QByteArray &body);
     void onInput(const ChannelInfo &ch, const QByteArray &body);
+    bool applyScreenLayout(ChannelInfo &ch);
+    QSize declaredTouchPanel() const;
     void onPhoneStatusInput(const QByteArray &body);
     void onMediaPlaybackInput(const QByteArray &body);
     void sendBluetoothPairingRequest(const ChannelInfo &ch, quint8 channel);
@@ -305,11 +337,10 @@ private:
     bool m_navClusterReady = false; // cluster channel open / focus granted
     NavigationUpdate m_nav;        // latest guidance from the application
     double m_batteryKwh = 0.0;     // usable EV capacity (user setting)
-    // Touch source resolution per axis, latched once per session (F-Auto
-    // TouchMapper): the declared panel, or the visible area when the panel is a
-    // larger same-aspect rectangle (e.g. Ford SYNC 4 reports visible-area pixels).
-    int m_touchSrcX = 0;
-    int m_touchSrcY = 0;
+    // Head-unit touch -> video-frame pixels (touchmapper.h); null until the
+    // first touch, and again when the visible area moves.
+    TouchMapper m_touch;
+    ScreenAdjust m_adjust;
     qint64 m_lastNavSendMs = 0;
     QTimer m_navFlush;             // trailing send when an update hits the rate floor
     bool m_navRerouting = false;   // STATUS(REROUTING) sent, waiting for the new route

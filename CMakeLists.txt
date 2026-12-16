@@ -74,6 +74,7 @@ set(CARFISHLIB_PUBLIC_HEADERS
     include/carfish/session.h
     include/carfish/streams.h
     include/carfish/tcptransport.h
+    include/carfish/touchmapper.h
     include/carfish/transport.h
     include/carfish/usbffstransport.h
     include/carfish/usbgadgetclient.h
