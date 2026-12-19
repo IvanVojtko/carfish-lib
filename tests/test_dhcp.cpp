@@ -4,6 +4,8 @@
 #include <carfish/system/dhcp.h>
 #include <carfish/system/mirrorlinkgadget.h>
 
+#include "../src/system/gadgetutil_p.h"
+
 #include <QtEndian>
 #include <QtTest>
 
@@ -196,6 +198,49 @@ private slots:
         QCOMPARE(carfish::mirrorLinkUsbCommandVersion(0x0101), QStringLiteral("1.1"));
         QCOMPARE(carfish::mirrorLinkUsbCommandVersion(0x0301), QStringLiteral("1.3"));
         QCOMPARE(carfish::mirrorLinkUsbCommandVersion(0x0100), QStringLiteral("1.0")); // "0.1" of early head units
+    }
+
+    // A power supply's usb_type file marks the detected port type.
+    void usbType()
+    {
+        using carfish::gadgetutil::selectedUsbType;
+        QCOMPARE(selectedUsbType(QStringLiteral("Unknown [SDP] DCP CDP")), QStringLiteral("SDP"));
+        QCOMPARE(selectedUsbType(QStringLiteral("[Unknown] SDP DCP CDP PD PD_PPS")), QStringLiteral("Unknown"));
+        QCOMPARE(selectedUsbType(QStringLiteral("Unknown SDP DCP")), QString());
+        QCOMPARE(selectedUsbType(QString()), QString());
+        QCOMPARE(selectedUsbType(QStringLiteral("] [")), QString());
+    }
+
+    // Which kernel lines go into the session's log: what happens to the USB
+    // connection (lines of a MediaTek phone being plugged into a computer),
+    // and not what the same drivers repeat all the time.
+    void kernelLines()
+    {
+        using carfish::gadgetutil::KernelUsbLog;
+        for (const char *line : {
+                 "<32730.012>TCPC-TYPEC:** Attached.SNK",
+                 "mtk_ctd mtk-ctd: handle_typec_pd_attach port0 attach = 0 --> 2",
+                 "mt6379-charger 11282000.i2c:mt6720@34:chg: mt6379_charger_bc12_work_func power_supply_changed, "
+                 "port stat: 13(SDP), attach: 2(Type-C)",
+                 "mtu3 11201000.usb0: ssusb_set_mode device",
+                 "mtu3 11201000.usb0: gadget (high-speed) pullup D+",
+                 "mtu3 11201000.usb0: gadget RESET",
+                 "musb-hdrc musb-hdrc.0.auto: configfs-gadget: high-speed config #1: b",
+             })
+            QVERIFY2(KernelUsbLog::ofInterest(QString::fromLatin1(line)), line);
+        for (const char *line : {
+                 "<32700.671>11282000.i2c:mt6720@34:mt6720-tcpc: mt6379_transmit: -- delta = 133231ns",
+                 "<32703.644>TCPC-PE:PD -> SNK_READY (CUN)",
+                 "<32703.644>TCPC-TCPC:Alert:0x0001, Mask:0x8e7d",
+                 "mt6379-charger 11282000.i2c:mt6720@34:chg: mt6379_get_charger_status, online/attach_type: 2(Type-C), "
+                 "ic_stat: 4, chg_en: 1",
+                 "Vbat=3868 vbats=3839 vbus:4820 ibus:496 I=299 T=27 uisoc:43 type:usb>usb idx:0",
+                 "[name:spm&] Pending Wakeup Sources: mce_display_on ttyCMIPC1 11201000.usb0 disp_crtc0_wakelock",
+                 "mtu3 11201000.usb0: ssusb_hwrscs_req_v2_v3 state=1, spm_ctrl=0x6005007f",
+                 "USB_BOOST, <boost_work(), 328> id:3, begin of work, timeout:60",
+                 "[wlan] gadget of some kind",
+             })
+            QVERIFY2(!KernelUsbLog::ofInterest(QString::fromLatin1(line)), line);
     }
 
     // FunctionFS descriptors (v2): header with the flags that route the

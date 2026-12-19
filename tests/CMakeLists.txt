@@ -35,6 +35,13 @@ target_link_libraries(test_session_handshake carfish::lib PkgConfig::CARFISHLIB_
 set_target_properties(test_session_handshake PROPERTIES AUTOMOC ON)
 add_test(NAME session_handshake COMMAND test_session_handshake)
 
+# Media audio: the codec asked for, AAC framing, the setup watchdog.
+add_executable(test_session_audio test_session_audio.cpp scriptedheadunit.h)
+target_include_directories(test_session_audio PRIVATE ${CARFISHLIB_PROTO_GEN})
+target_link_libraries(test_session_audio carfish::lib PkgConfig::CARFISHLIB_DEPS Qt5::Test)
+set_target_properties(test_session_audio PROPERTIES AUTOMOC ON)
+add_test(NAME session_audio COMMAND test_session_audio)
+
 # MirrorLink: the wire helpers, and a session against a scripted car on the
 # loopback interface (test_mirrorlink_session.cpp).
 foreach(name mirrorlink_vnc mirrorlink_upnp mirrorlink_session)

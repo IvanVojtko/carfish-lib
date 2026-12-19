@@ -4,6 +4,11 @@
 #include <QString>
 #include <QStringList>
 
+class QDBusConnection;
+class QDBusMessage;
+class QDBusServiceWatcher;
+class QObject;
+
 // What the root-side USB gadget code shares: sysfs / configfs file helpers,
 // timed UDC writes, and the rule that only one of the library's gadget
 // sessions (Android Auto accessory, MirrorLink network) owns the phone's USB
@@ -39,6 +44,48 @@ QString firstConfig(const QString &gadget);
 QString firstUdc();
 QString udcState(const QString &udc);
 
+// What the phone sees on its USB port, for field logs: the role its controller
+// is in ("device", "host", "none"; empty when the kernel has no role switch)
+// and the powered USB supplies with the port type its charger detection chose,
+// e.g. "primary_chg SDP" ("no USB power" when there is none). A port whose
+// data lines are open (a charging-only cable or socket) is detected as SDP,
+// the same as a computer or a car: only the bus state tells them apart.
+QString usbRole();
+QString usbPower();
+// The selected entry of a power supply's usb_type file ("Unknown [SDP] DCP"
+// gives "SDP"); empty when none is marked.
+QString selectedUsbType(const QString &usbTypeFile);
+
+// Follows the kernel log for what the USB controller, the gadget and the
+// charger's port detection say while a session runs (the ring buffer on these
+// phones holds a couple of minutes, so it is gone by the time a log is asked
+// for). Needs root.
+class KernelUsbLog
+{
+public:
+    KernelUsbLog() = default;
+    ~KernelUsbLog();
+    KernelUsbLog(const KernelUsbLog &) = delete;
+    KernelUsbLog &operator=(const KernelUsbLog &) = delete;
+
+    void open();                 // from now on; no-op when /dev/kmsg cannot be read
+    // The lines of interest since the last call, at most the remaining
+    // allowance of them (the rest are counted).
+    QStringList take();
+    void allow(int lines) { m_allowance = lines; }
+    int dropped() const { return m_dropped; }
+
+    // True for a kernel log line (the text after the "prefix;") that says
+    // something about the USB connection, and is not one of the lines that
+    // repeat every few seconds whatever happens.
+    static bool ofInterest(const QString &line);
+
+private:
+    int m_fd = -1;
+    int m_allowance = 0;
+    int m_dropped = 0;
+};
+
 // One gadget session at a time. claim() is false while another one holds the
 // gadget; claimedBy() names it for the user ("Android Auto", "MirrorLink").
 bool claim(const char *who);
@@ -49,6 +96,16 @@ QString claimedBy();
 // (a large number when never).
 void noteWork();
 qint64 msSinceWork();
+
+// A gadget session belongs to the D-Bus client that started it: a client that
+// crashes or is killed cannot call Stop(), and the phone would stay switched
+// (usb-moded stopped) until the next session. newClientWatch() makes a watcher
+// that reports a watched client leaving `bus` (serviceUnregistered);
+// watchClient() points it at the caller of a method, and is false when that
+// caller has left the bus already. unwatchClient() is for a regular Stop().
+QDBusServiceWatcher *newClientWatch(const QDBusConnection &bus, QObject *parent);
+bool watchClient(QDBusServiceWatcher *watch, const QDBusMessage &caller);
+void unwatchClient(QDBusServiceWatcher *watch);
 
 } // namespace gadgetutil
 } // namespace carfish

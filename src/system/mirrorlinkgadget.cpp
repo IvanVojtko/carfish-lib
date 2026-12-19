@@ -2,6 +2,8 @@
 
 #include "gadgetutil_p.h"
 
+#include <QDBusMessage>
+#include <QDBusServiceWatcher>
 #include <QDebug>
 #include <QDir>
 #include <QElapsedTimer>
@@ -12,6 +14,7 @@
 #include <arpa/inet.h>
 #include <cerrno>
 #include <cstring>
+#include <ctime>
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <net/if.h>
@@ -48,6 +51,35 @@ enum FfsEvent { FfsBind = 0, FfsUnbind = 1, FfsEnable = 2, FfsDisable = 3, FfsSe
 // A host that enumerates the phone but does not configure it within this time
 // is taken to dislike the extra command interface.
 static constexpr qint64 kConfigureTimeoutMs = 15000;
+// A port on which no USB host has reset the phone for this long is reported
+// as silent.
+static constexpr qint64 kNoHostMs = 20000;
+// Kernel lines in the log: a burst of this many, refilled at one every two
+// seconds, and no more than the total in one session. A cable being plugged in
+// takes about twenty on a MediaTek phone, and nothing is written in between;
+// the limits are for a kernel that turns out to be chattier.
+static constexpr int kKernelBurst = 40;
+static constexpr int kKernelTotal = 400;
+
+// Milliseconds since boot, counting the time the phone was asleep: with the
+// cable out nothing keeps it awake, and a clock that stops with it would let
+// "20 s without a host" take minutes.
+static qint64 bootMs()
+{
+    struct timespec ts;
+    if (::clock_gettime(CLOCK_BOOTTIME, &ts) != 0)
+        ::clock_gettime(CLOCK_MONOTONIC, &ts);
+    return qint64(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
+}
+
+// The host has reset the phone (or more): there is one, and it is talking.
+// "suspended" is neither here nor there: a host that sleeps, or a controller
+// that takes a port with nothing on the data wires for an idle bus.
+static bool hostTalking(const QString &busState)
+{
+    return busState == QLatin1String("default") || busState == QLatin1String("addressed")
+        || busState == QLatin1String("configured");
+}
 
 static QString errnoText()
 {
@@ -190,6 +222,84 @@ MirrorLinkGadgetWorker::MirrorLinkGadgetWorker(const Options &options, QObject *
     : QThread(parent)
     , m_options(options)
 {
+}
+
+MirrorLinkGadgetWorker::~MirrorLinkGadgetWorker() = default;
+
+QString MirrorLinkGadgetWorker::portSummary() const
+{
+    const QString role = usbRole();
+    return QStringLiteral("USB role %1, power: %2").arg(role.isEmpty() ? QStringLiteral("unknown") : role, usbPower());
+}
+
+// The one thing a log taken afterwards cannot tell otherwise: whether a USB
+// host was talking to the phone while it still was its everyday self. If one
+// was, the cable and the car's socket carry data, and a silent port after the
+// switch is about the switch; if none was, they may carry power only.
+void MirrorLinkGadgetWorker::logBefore()
+{
+    const QString cfgDir = m_gadget + QStringLiteral("/configs/") + m_config;
+    QStringList functions;
+    for (const QString &name : QDir(cfgDir).entryList(QDir::NoDotAndDotDot | QDir::System | QDir::Files | QDir::Dirs)) {
+        if (QFileInfo(cfgDir + QLatin1Char('/') + name).isSymLink())
+            functions << name;
+    }
+    const bool bound = !readTrim(m_gadget + QStringLiteral("/UDC")).isEmpty();
+    const QString state = udcState(m_udc);
+    m_hostBefore = bound && hostTalking(state);
+    QString meaning;
+    if (!bound)
+        meaning = QStringLiteral(" (the phone is off the bus, so this says nothing about the car)");
+    else if (m_hostBefore)
+        meaning = QStringLiteral(" (a USB host is talking to the phone)");
+    else if (state == QLatin1String("not attached"))
+        meaning = QStringLiteral(" (no USB host is talking to the phone)");
+    emit log(QStringLiteral("usb: before the switch: bus state %1%2, %3; gadget %4:%5 %6 with %7")
+                 .arg(state.isEmpty() ? QStringLiteral("unknown") : state, meaning, portSummary(),
+                      readTrim(m_gadget + QStringLiteral("/idVendor")), readTrim(m_gadget + QStringLiteral("/idProduct")),
+                      bound ? QStringLiteral("on the bus") : QStringLiteral("off the bus"),
+                      functions.isEmpty() ? QStringLiteral("no functions") : functions.join(QStringLiteral(", "))));
+}
+
+void MirrorLinkGadgetWorker::logKernel()
+{
+    if (!m_kernel)
+        return;
+    for (const QString &line : m_kernel->take()) {
+        if (++m_kernelLines == kKernelTotal)
+            emit log(QStringLiteral("usb: kernel: (%1 lines shown; no more in this session)").arg(kKernelTotal));
+        else if (m_kernelLines < kKernelTotal)
+            emit log(QStringLiteral("usb: kernel: ") + line);
+    }
+}
+
+void MirrorLinkGadgetWorker::reportNoHost(qint64 forMs)
+{
+    const QString role = usbRole();
+    const QString power = usbPower();
+    const QString seen = QStringLiteral("bus state %1, %2").arg(udcState(m_udc), portSummary());
+    QString what;
+    if (power == QLatin1String("no USB power")) {
+        what = QStringLiteral("There is no power on the USB port: is the cable plugged in at both ends, and the car on?");
+    } else if (m_hostAfter) {
+        what = QStringLiteral("The car talked to the phone earlier in this session and has stopped, with the cable "
+                              "still in. Unplug the cable and plug it back in.");
+    } else if (m_hostBefore) {
+        // Not the cable: it carried data a moment ago.
+        what = QStringLiteral("A USB host was talking to the phone before the switch to MirrorLink, so the cable and "
+                              "the socket carry data: the car has not come back to the phone since. Unplug the cable "
+                              "and plug it back in; if the car stays away, send this log.");
+    } else if (role == QLatin1String("none")) {
+        what = QStringLiteral("The phone takes what it is plugged into for a charger, not for a USB host. Use the USB "
+                              "socket the car has for phones (not one that only charges).");
+    } else {
+        what = QStringLiteral("The phone offers itself on the USB port and nothing answers. A cable or a socket with "
+                              "only the power wires connected looks like this: use a data cable, in the USB socket "
+                              "the car has for phones (not one that only charges).");
+    }
+    logSome(QStringLiteral("no-host"), QStringLiteral("usb: no USB host has talked to the phone for %1 s (%2). %3")
+                                           .arg(forMs / 1000).arg(seen, what));
+    emit noUsbHost();
 }
 
 void MirrorLinkGadgetWorker::logSome(const QString &key, const QString &line)
@@ -529,6 +639,12 @@ void MirrorLinkGadgetWorker::serve()
     QString lastState;
     QElapsedTimer hostSeen;      // the host started enumerating
     bool configured = false;
+    // Since when no USB host talks to the phone (bootMs()); -1 while one does,
+    // once the silence is reported, and in the test mode without a gadget.
+    qint64 noHostSince = m_udc.isEmpty() ? -1 : bootMs();
+    QElapsedTimer kernelRefill;
+    kernelRefill.start();
+    int kernelBudget = kKernelBurst;
     QElapsedTimer tick;
     tick.start();
     while (!m_stop.load()) {
@@ -551,10 +667,30 @@ void MirrorLinkGadgetWorker::serve()
             continue;
         tick.restart();
 
+        // What the kernel says about the port, before what came of it.
+        if (m_kernel) {
+            const int refill = int(kernelRefill.elapsed() / 2000);
+            if (refill > 0) {
+                kernelBudget = qMin(kKernelBurst, kernelBudget + refill);
+                kernelRefill.restart();
+            }
+            m_kernel->allow(kernelBudget);
+            const int before = m_kernelLines;
+            logKernel();
+            kernelBudget = qMax(0, kernelBudget - (m_kernelLines - before));
+        }
+
         // What the car does on the bus, for field logs.
         const QString state = udcState(m_udc);
         if (!state.isEmpty() && state != lastState) {
             logSome(QStringLiteral("state") + state, QStringLiteral("usb: bus state %1").arg(state));
+            emit busState(state);
+            if (hostTalking(state)) {
+                noHostSince = -1;
+                m_hostAfter = true;
+            } else if (state != QLatin1String("suspended") && noHostSince < 0) {
+                noHostSince = bootMs(); // the host left: the cable was pulled, or the car switched off
+            }
             lastState = state;
             if (state == QLatin1String("configured")) {
                 configured = true;
@@ -565,6 +701,12 @@ void MirrorLinkGadgetWorker::serve()
                 if (!hostSeen.isValid())
                     hostSeen.start();
             }
+        }
+        // Reported once each time the port goes silent.
+        if (noHostSince >= 0 && bootMs() - noHostSince > kNoHostMs) {
+            const qint64 forMs = bootMs() - noHostSince;
+            noHostSince = -1;
+            reportNoHost(forMs);
         }
         // A host that enumerates but never configures the phone may dislike
         // the extra vendor interface: go on with the network alone.
@@ -583,6 +725,8 @@ void MirrorLinkGadgetWorker::serve()
             lastState.clear();
         }
     }
+    if (m_kernel && m_kernel->dropped() > 0)
+        emit log(QStringLiteral("usb: kernel: %1 more USB lines not shown").arg(m_kernel->dropped()));
 }
 
 void MirrorLinkGadgetWorker::restore()
@@ -653,6 +797,9 @@ void MirrorLinkGadgetWorker::run()
         return;
     }
     emit log(QStringLiteral("usb: gadget=%1 config=%2 udc=%3").arg(QFileInfo(m_gadget).fileName(), m_config, m_udc));
+    logBefore();
+    m_kernel.reset(new KernelUsbLog);
+    m_kernel->open();
     noteWork();
     runCmd(QStringLiteral("modprobe"), { QStringLiteral("libcomposite") });
     if (serviceActive(QStringLiteral("usb-moded"))) {
@@ -665,6 +812,8 @@ void MirrorLinkGadgetWorker::run()
 
     QString error;
     if (!buildGadget(m_options.answerUsbCommand, &error) || !bringUpNetwork(&error)) {
+        m_kernel->allow(kKernelBurst); // what the kernel made of the attempt
+        logKernel();
         if (!m_stop.load())
             emit failed(m_udcStuck ? QStringLiteral("the phone's USB controller is stuck: unplug the cable and plug it back in")
                                    : QStringLiteral("usb: MirrorLink network: %1").arg(error));
@@ -758,6 +907,8 @@ void MirrorLinkGadget::start()
     connect(m_worker, &MirrorLinkGadgetWorker::ready, this, &MirrorLinkGadget::ready);
     connect(m_worker, &MirrorLinkGadgetWorker::carAddress, this, &MirrorLinkGadget::carAddress);
     connect(m_worker, &MirrorLinkGadgetWorker::usbCommand, this, &MirrorLinkGadget::usbCommand);
+    connect(m_worker, &MirrorLinkGadgetWorker::busState, this, &MirrorLinkGadget::busState);
+    connect(m_worker, &MirrorLinkGadgetWorker::noUsbHost, this, &MirrorLinkGadget::noUsbHost);
     connect(m_worker, &MirrorLinkGadgetWorker::failed, this, &MirrorLinkGadget::failed);
     m_worker->start();
 }
@@ -791,10 +942,21 @@ void MirrorLinkGadget::stop()
 
 // --------------------------------------------------------------- D-Bus
 
-MirrorLinkGadgetAdaptor::MirrorLinkGadgetAdaptor(MirrorLinkGadget *gadget)
+MirrorLinkGadgetAdaptor::MirrorLinkGadgetAdaptor(MirrorLinkGadget *gadget, const QDBusConnection &bus)
     : QDBusAbstractAdaptor(gadget)
     , m_gadget(gadget)
+    , m_client(newClientWatch(bus, this))
 {
+    connect(m_client, &QDBusServiceWatcher::serviceUnregistered, this, [this](const QString &name) {
+        unwatchClient(m_client);
+        if (!m_gadget->running())
+            return;
+        emit m_gadget->log(QStringLiteral("usb: the application that started MirrorLink (%1) is gone without "
+                                          "stopping it; giving the phone its normal USB back").arg(name));
+        m_gadget->stop();
+    });
+    connect(m_gadget, &MirrorLinkGadget::busState, this, &MirrorLinkGadgetAdaptor::BusState);
+    connect(m_gadget, &MirrorLinkGadget::noUsbHost, this, &MirrorLinkGadgetAdaptor::NoUsbHost);
     connect(m_gadget, &MirrorLinkGadget::ready, this, &MirrorLinkGadgetAdaptor::Ready);
     connect(m_gadget, &MirrorLinkGadget::carAddress, this, &MirrorLinkGadgetAdaptor::CarAddress);
     connect(m_gadget, &MirrorLinkGadget::usbCommand, this, &MirrorLinkGadgetAdaptor::UsbCommand);
@@ -802,13 +964,19 @@ MirrorLinkGadgetAdaptor::MirrorLinkGadgetAdaptor(MirrorLinkGadget *gadget)
     connect(m_gadget, &MirrorLinkGadget::log, this, &MirrorLinkGadgetAdaptor::Log);
 }
 
-void MirrorLinkGadgetAdaptor::Start()
+void MirrorLinkGadgetAdaptor::Start(const QDBusMessage &message)
 {
+    if (!watchClient(m_client, message)) {
+        emit m_gadget->log(QStringLiteral("usb: not starting MirrorLink: the application that asked for it (%1) "
+                                          "has left already").arg(message.service()));
+        return;
+    }
     m_gadget->start();
 }
 
 void MirrorLinkGadgetAdaptor::Stop()
 {
+    unwatchClient(m_client);
     m_gadget->stop();
 }
 

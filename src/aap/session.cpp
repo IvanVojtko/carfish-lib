@@ -39,6 +39,75 @@ static quint64 monotonicUs()
     return quint64(ts.tv_sec) * 1000000u + quint64(ts.tv_nsec) / 1000u;
 }
 
+// --- media audio codecs ------------------------------------------------------
+
+static QString audioTypeName(int type)
+{
+    switch (type) {
+    case AUDIO_GUIDANCE: return QStringLiteral("guidance");
+    case AUDIO_SYSTEM: return QStringLiteral("system sounds");
+    case AUDIO_MEDIA: return QStringLiteral("media");
+    case AUDIO_TELEPHONY: return QStringLiteral("telephony");
+    default: return QStringLiteral("type %1").arg(type);
+    }
+}
+
+static QString codecName(int codec)
+{
+    switch (codec) {
+    case CODEC_PCM: return QStringLiteral("PCM");
+    case CODEC_AAC_LC: return QStringLiteral("AAC-LC");
+    case CODEC_AAC_LC_ADTS: return QStringLiteral("AAC-LC (ADTS)");
+    case CODEC_H264_BP: return QStringLiteral("H.264");
+    case CODEC_VP9: return QStringLiteral("VP9");
+    case CODEC_AV1: return QStringLiteral("AV1");
+    case CODEC_H265: return QStringLiteral("H.265");
+    default: return QStringLiteral("codec %1").arg(codec);
+    }
+}
+
+static bool isAac(int codec)
+{
+    return codec == CODEC_AAC_LC || codec == CODEC_AAC_LC_ADTS;
+}
+
+// MPEG-4 sampling frequency index (ISO 14496-3), -1 if not a standard rate.
+static int aacFrequencyIndex(int rate)
+{
+    static const int kRates[] = {96000, 88200, 64000, 48000, 44100, 32000, 24000,
+                                 22050, 16000, 12000, 11025, 8000, 7350};
+    for (int i = 0; i < int(sizeof kRates / sizeof kRates[0]); ++i)
+        if (kRates[i] == rate)
+            return i;
+    return -1;
+}
+
+// AudioSpecificConfig for AAC-LC: what a decoder needs before raw frames.
+static QByteArray aacAudioSpecificConfig(int rate, int channels)
+{
+    const int fi = qMax(0, aacFrequencyIndex(rate));
+    QByteArray c(2, Qt::Uninitialized);
+    c[0] = char((2 << 3) | (fi >> 1));                   // object type 2 = AAC LC
+    c[1] = char(((fi & 1) << 7) | ((channels & 0xf) << 3)); // 960/core/extension flags 0
+    return c;
+}
+
+// A 7-byte ADTS header (no CRC) for one raw AAC-LC frame of `size` bytes.
+static QByteArray aacAdtsHeader(int rate, int channels, int size)
+{
+    const int fi = qMax(0, aacFrequencyIndex(rate));
+    const int len = size + 7;
+    QByteArray h(7, Qt::Uninitialized);
+    h[0] = char(0xff);
+    h[1] = char(0xf1);                                    // MPEG-4, layer 0, no CRC
+    h[2] = char((1 << 6) | (fi << 2) | ((channels >> 2) & 1)); // profile 1 = LC
+    h[3] = char(((channels & 3) << 6) | ((len >> 11) & 3));
+    h[4] = char((len >> 3) & 0xff);
+    h[5] = char(((len & 7) << 5) | 0x1f);                 // buffer fullness 0x7ff (VBR)
+    h[6] = char(0xfc);
+    return h;
+}
+
 // The configured icon as a size x size PNG, for the service discovery request.
 // `depth` (a reduced-colour format such as ARGB6666) quantizes the pixels first
 // so the PNG compresses smaller; Format_ARGB32 keeps full colour.
@@ -452,6 +521,7 @@ void Session::onMessage(const Message &msg)
     if (m_phase == Phase::Closed)
         return;
     ++m_rxMsgs;
+    ++m_rxSinceAudioAck;
     m_lastRxMs = qint64(monotonicUs() / 1000);
     trace(false, msg.channel, msg.id(), msg.body().size());
     if (msg.channel == 0) {
@@ -736,14 +806,34 @@ void Session::onServiceDiscovery(const QByteArray &body)
                 }
                 m_channels.insert(ch, info);
                 m_videoChannel = ch;
-            } else if (sink.audio_type() == AUDIO_MEDIA && m_audio && m_mediaAudioChannel < 0) {
-                ChannelInfo info{Kind::MediaAudio};
-                if (sink.audio_configs_size() > 0) {
-                    info.sampleRate = int(sink.audio_configs(0).sample_rate());
-                    info.channels = int(sink.audio_configs(0).channels());
+            } else if (sink.video_configs_size() == 0) {
+                // Every audio sink with its codec, so a log from a user's car
+                // shows what its head unit takes.
+                const int codec = sink.has_codec_type() ? sink.codec_type() : int(CODEC_PCM);
+                QStringList configs;
+                for (const AudioConfig &ac : sink.audio_configs())
+                    configs << tr("%1 Hz x%2 %3-bit").arg(ac.sample_rate()).arg(ac.channels()).arg(ac.bits_per_sample());
+                log(tr("audio sink on channel %1: %2, %3%4, %5")
+                        .arg(ch).arg(audioTypeName(sink.audio_type()), codecName(codec),
+                                     sink.has_codec_type() ? QString() : tr(" (not given)"),
+                                     configs.isEmpty() ? tr("no audio config") : configs.join(QStringLiteral(", "))));
+                // The media sink carries the music. Should a car offer more
+                // than one, take a PCM one if there is one.
+                const bool take = sink.audio_type() == AUDIO_MEDIA && m_audio
+                        && (m_mediaAudioChannel < 0
+                            || (codec == CODEC_PCM && m_channels[quint8(m_mediaAudioChannel)].codec != CODEC_PCM));
+                if (take) {
+                    if (m_mediaAudioChannel >= 0)
+                        m_channels.remove(quint8(m_mediaAudioChannel));
+                    ChannelInfo info{Kind::MediaAudio};
+                    if (sink.audio_configs_size() > 0) {
+                        info.sampleRate = int(sink.audio_configs(0).sample_rate());
+                        info.channels = int(sink.audio_configs(0).channels());
+                    }
+                    info.codec = codec;
+                    m_channels.insert(ch, info);
+                    m_mediaAudioChannel = ch;
                 }
-                m_channels.insert(ch, info);
-                m_mediaAudioChannel = ch;
             }
         } else if (svc.has_input_source_service()) {
             ChannelInfo info{Kind::Input};
@@ -858,6 +948,29 @@ void Session::onServiceDiscovery(const QByteArray &body)
         return;
     }
 
+    // Media audio in the codec the car named, if the stream can make it;
+    // otherwise PCM, which a car might still take.
+    if (m_mediaAudioChannel >= 0) {
+        ChannelInfo &ma = m_channels[quint8(m_mediaAudioChannel)];
+        if (isAac(ma.codec)) {
+            if (aacFrequencyIndex(ma.sampleRate) >= 0 && m_audio->setCodec(AudioCodec::Aac)) {
+                log(tr("media audio: the car asks for %1, encoding AAC").arg(codecName(ma.codec)));
+            } else {
+                log(tr("media audio: the car asks for %1, which this phone can't encode; asking for PCM instead")
+                        .arg(codecName(ma.codec)));
+                ma.codec = CODEC_PCM;
+            }
+        } else if (ma.codec != CODEC_PCM) {
+            log(tr("media audio: the car asks for %1, which isn't supported; asking for PCM instead")
+                    .arg(codecName(ma.codec)));
+            ma.codec = CODEC_PCM;
+        }
+        if (ma.codec == CODEC_PCM)
+            m_audio->setCodec(AudioCodec::Pcm);
+    } else if (m_audio) {
+        log(tr("media audio: the car offers no media audio sink"));
+    }
+
     // Channel open requests carry the CONTROL flag on the service channel.
     for (auto it = m_channels.cbegin(); it != m_channels.cend(); ++it) {
         ChannelOpenRequest req;
@@ -867,7 +980,22 @@ void Session::onServiceDiscovery(const QByteArray &body)
     }
     m_phase = Phase::Running;
     m_stats.start();
+    if (m_mediaAudioChannel >= 0)
+        QTimer::singleShot(5000, this, [this] { checkMediaAudioSetup(); });
     emit stateChanged(tr("Opening channels"));
+}
+
+void Session::checkMediaAudioSetup()
+{
+    if (m_phase != Phase::Running || m_mediaAudioChannel < 0)
+        return;
+    const ChannelInfo &ch = m_channels[quint8(m_mediaAudioChannel)];
+    if (!ch.open)
+        log(tr("media audio: the car has not answered opening the media audio channel %1 in 5 s")
+                .arg(m_mediaAudioChannel));
+    else if (!ch.configured)
+        log(tr("media audio: the car has not answered the media audio setup (%1) on channel %2 in 5 s")
+                .arg(codecName(ch.codec)).arg(m_mediaAudioChannel));
 }
 
 void Session::onChannel(ChannelInfo &ch, quint8 channel, const Message &msg)
@@ -897,6 +1025,11 @@ void Session::onChannel(ChannelInfo &ch, quint8 channel, const Message &msg)
             parse(ack, body);
             ch.unacked = qMax(0, ch.unacked - int(qMax(1u, ack.ack())));
             ch.acks += int(qMax(1u, ack.ack()));
+            if (ch.kind == Kind::MediaAudio) {
+                m_audioLastAckMs = qint64(monotonicUs() / 1000);
+                m_audioSentSinceAck = 0;
+                m_rxSinceAudioAck = 0;
+            }
         } else if (id == MEDIA_VIDEO_FOCUS_NOTIFICATION && ch.kind == Kind::Video) {
             onVideoFocus(ch, channel, body);
         } else if (id == MEDIA_VIDEO_FOCUS_REQUEST && ch.kind == Kind::Video) {
@@ -1186,7 +1319,9 @@ void Session::onChannelOpened(ChannelInfo &ch, quint8 channel)
     }
     case Kind::MediaAudio: {
         MediaSetup setup;
-        setup.set_type(CODEC_PCM);
+        setup.set_type(ch.codec);
+        log(tr("media audio channel %1 open, asking for %2 %3 Hz x%4")
+                .arg(channel).arg(codecName(ch.codec)).arg(ch.sampleRate).arg(ch.channels));
         send(channel, MEDIA_SETUP, setup.SerializeAsString());
         break;
     }
@@ -1276,7 +1411,10 @@ void Session::onMediaConfig(ChannelInfo &ch, quint8 channel, const QByteArray &b
     ch.configIndex = cfg.configuration_indices_size() > 0 ? int(cfg.configuration_indices(0)) : 0;
 
     if (ch.kind == Kind::MediaAudio) {
-        log(tr("media audio channel ready: %1 Hz x%2").arg(ch.sampleRate).arg(ch.channels));
+        ch.configured = true;
+        log(tr("media audio channel ready: %1 Hz x%2, %3 (status %4, max unacked %5); asking for audio focus")
+                .arg(ch.sampleRate).arg(ch.channels).arg(codecName(ch.codec))
+                .arg(cfg.status()).arg(cfg.max_unacked()));
         // Ask for audio focus; streaming starts once the HU grants it.
         AudioFocusRequest req;
         req.set_request(AUDIO_FOCUS_GAIN);
@@ -1603,12 +1741,17 @@ void Session::onAudioFocus(const QByteArray &body)
         start.set_session_id(ch.sessionId);
         start.set_configuration_index(uint32_t(ch.configIndex));
         send(quint8(m_mediaAudioChannel), MEDIA_START, start.SerializeAsString());
+        // Raw AAC needs its decoder config first (ADTS frames carry their own).
+        if (ch.codec == CODEC_AAC_LC)
+            sendMedia(quint8(m_mediaAudioChannel), MEDIA_CODEC_CONFIG, 0,
+                      aacAudioSpecificConfig(ch.sampleRate, ch.channels), false);
         ch.started = true;
         QString error;
         if (!m_audio->start(ch.sampleRate, ch.channels, &error))
             log(tr("audio capture failed: %1").arg(error));
         else
             log(tr("media audio: capturing %1").arg(m_audio->describe()));
+        resetAudioTrim();
     } else if (!gained && ch.started) {
         m_audio->stop();
         send(quint8(m_mediaAudioChannel), MEDIA_STOP, MediaStop().SerializeAsString());
@@ -1628,9 +1771,129 @@ void Session::sendAudio(const QByteArray &pcm, quint64)
         ++ch.drops;
         return;
     }
+
+    // Latency trim: watch the lowest queue the car holds over each second
+    // (ack jitter only raises it briefly); while that stays above the target,
+    // drop chunks, at most one in three so the gaps stay short.
+    const qint64 nowMs = qint64(monotonicUs() / 1000);
+    // The trim drops and pads PCM chunks: not for encoded audio.
+    const bool rawPcm = ch.codec == CODEC_PCM;
+    if (rawPcm && m_audioSilence.size() != pcm.size())
+        m_audioSilence = QByteArray(pcm.size(), '\0');
+    const bool acking = m_audioLastAckMs && nowMs - m_audioLastAckMs < 1000;
+    if (rawPcm && m_audioTargetMs > 0 && !m_audioTrimRefused && ch.sampleRate > 0 && ch.channels > 0) {
+        const double chunkMs = 1000.0 * pcm.size() / (2 * ch.channels) / ch.sampleRate;
+        const int target = qMax(1, int(m_audioTargetMs / chunkMs + 0.5));
+        // A car that plays as audio arrives acks a chunk or two behind, a few
+        // more on a WiFi hiccup. One that stopped acking audio for most of a
+        // second after a trim, while it went on talking (video acks, pings),
+        // stopped its player to refill its buffer: trimming only adds a
+        // silence each time, so stop for this session. A stalled link
+        // silences everything, and doesn't count.
+        if (m_audioTrimmed && m_audioSentSinceAck >= qMax(15, target + 10) && m_rxSinceAudioAck >= 10) {
+            m_audioSentSinceAck = -1000000; // once per silence: the next ack resets it
+            m_audioToDrop = 0;
+            if (++m_audioRefills >= 2) {
+                m_audioTrimRefused = true;
+                log(tr("media audio: the car refills its audio buffer after a trim, not trimming it"));
+            }
+        }
+        if (!acking || m_audioTrimRefused) {
+            // nothing to measure (the car doesn't ack audio, or is refilling)
+        } else if (m_audioToDrop > 0) {
+            if (++m_audioSinceDrop >= 3) {
+                m_audioSinceDrop = 0;
+                ++m_audioDropped;
+                ++ch.drops;
+                m_audioTrimmed = true;
+                if (--m_audioToDrop == 0) {
+                    log(tr("media audio: dropped %1 chunks (%2 ms) to keep the car's queue near %3 ms")
+                            .arg(m_audioDropped).arg(int(m_audioDropped * chunkMs)).arg(int(target * chunkMs)));
+                    m_audioWindowMin = -1;
+                    m_audioWindowStartMs = nowMs;
+                }
+                return;
+            }
+        } else {
+            if (m_audioWindowMin < 0 || ch.unacked < m_audioWindowMin)
+                m_audioWindowMin = ch.unacked;
+            if (!m_audioWindowStartMs)
+                m_audioWindowStartMs = nowMs;
+            if (nowMs - m_audioWindowStartMs >= 1000) {
+                const int level = m_audioWindowMin;
+                m_audioWindowMin = -1;
+                m_audioWindowStartMs = nowMs;
+                if (m_audioBaseline < 0)
+                    m_audioBaseline = level;
+                if (level > target) {
+                    m_audioToDrop = level - target;
+                    m_audioDropped = 0;
+                    m_audioSinceDrop = 0;
+                }
+            }
+        }
+    }
+    ++m_audioSentSinceAck;
+
     ++ch.unacked;
     ++ch.txFrames;
-    sendMedia(quint8(m_mediaAudioChannel), MEDIA_DATA, monotonicUs(), pcm, true);
+    if (ch.codec == CODEC_AAC_LC_ADTS)
+        sendMedia(quint8(m_mediaAudioChannel), MEDIA_DATA, monotonicUs(),
+                  aacAdtsHeader(ch.sampleRate, ch.channels, pcm.size()) + pcm, true);
+    else
+        sendMedia(quint8(m_mediaAudioChannel), MEDIA_DATA, monotonicUs(), pcm, true);
+}
+
+void Session::resetAudioTrim()
+{
+    m_audioLastAckMs = 0;
+    m_audioWindowStartMs = 0;
+    m_audioWindowMin = -1;
+    m_audioBaseline = -1;
+    m_audioToDrop = 0;
+    m_audioSinceDrop = 0;
+    m_audioDropped = 0;
+    m_audioTrimmed = false;
+    m_audioSentSinceAck = 0;
+    // m_audioRefills/m_audioTrimRefused last for the session: it's the car.
+}
+
+void Session::setAudioLatencyTarget(int ms)
+{
+    ms = qMax(0, ms);
+    if (ms == m_audioTargetMs)
+        return;
+    m_audioTargetMs = ms;
+    if (ms > 0) {
+        // Measure afresh: the baseline is what the car holds without a trim.
+        const int baseline = m_audioBaseline;
+        const qint64 lastAck = m_audioLastAckMs;
+        resetAudioTrim();
+        m_audioBaseline = baseline;
+        m_audioLastAckMs = lastAck;
+        return;
+    }
+    // Off: give the car back the cushion it had before the trim, in silence.
+    m_audioToDrop = 0;
+    if (m_mediaAudioChannel < 0 || m_audioBaseline < 0 || m_audioSilence.isEmpty())
+        return;
+    ChannelInfo &ch = m_channels[quint8(m_mediaAudioChannel)];
+    if (!ch.started || ch.codec != CODEC_PCM)
+        return;
+    int pad = m_audioBaseline - ch.unacked;
+    if (m_huMajor < 5)
+        pad = qMin(pad, ch.maxUnacked - ch.unacked - 1);
+    if (pad <= 0)
+        return;
+    log(tr("media audio: %1 chunks of silence to restore the car's buffer").arg(pad));
+    for (int i = 0; i < pad; ++i) {
+        ++ch.unacked;
+        ++ch.txFrames;
+        sendMedia(quint8(m_mediaAudioChannel), MEDIA_DATA, monotonicUs(), m_audioSilence, true);
+    }
+    m_audioSentSinceAck += pad;
+    m_audioWindowMin = -1;
+    m_audioWindowStartMs = 0;
 }
 
 // --- instrument cluster turn-by-turn -----------------------------------------

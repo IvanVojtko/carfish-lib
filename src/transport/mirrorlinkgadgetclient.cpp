@@ -18,6 +18,8 @@ MirrorLinkGadgetClient::MirrorLinkGadgetClient(QObject *parent, const QString &s
     bus.connect(m_service, kPath, kIface, QStringLiteral("Ready"), this, SIGNAL(ready(QString,QString)));
     bus.connect(m_service, kPath, kIface, QStringLiteral("CarAddress"), this, SIGNAL(carAddress(QString)));
     bus.connect(m_service, kPath, kIface, QStringLiteral("UsbCommand"), this, SIGNAL(usbCommand(QString)));
+    bus.connect(m_service, kPath, kIface, QStringLiteral("BusState"), this, SIGNAL(busState(QString)));
+    bus.connect(m_service, kPath, kIface, QStringLiteral("NoUsbHost"), this, SIGNAL(noUsbHost()));
     bus.connect(m_service, kPath, kIface, QStringLiteral("Failed"), this, SIGNAL(failed(QString)));
     bus.connect(m_service, kPath, kIface, QStringLiteral("Log"), this, SIGNAL(log(QString)));
 }

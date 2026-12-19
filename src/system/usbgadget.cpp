@@ -2,6 +2,8 @@
 
 #include "gadgetutil_p.h"
 
+#include <QDBusMessage>
+#include <QDBusServiceWatcher>
 #include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
@@ -1048,10 +1050,19 @@ void UsbGadget::checkCable()
     emit cablePlugged();
 }
 
-UsbGadgetAdaptor::UsbGadgetAdaptor(UsbGadget *usb)
+UsbGadgetAdaptor::UsbGadgetAdaptor(UsbGadget *usb, const QDBusConnection &bus)
     : QDBusAbstractAdaptor(usb)
     , m_usb(usb)
+    , m_client(newClientWatch(bus, this))
 {
+    connect(m_client, &QDBusServiceWatcher::serviceUnregistered, this, [this](const QString &name) {
+        unwatchClient(m_client);
+        if (!m_usb->running())
+            return;
+        emit m_usb->log(QStringLiteral("usb: the application that started the wired session (%1) is gone without "
+                                       "stopping it; giving the phone its normal USB back").arg(name));
+        m_usb->stop();
+    });
     connect(m_usb, &UsbGadget::ready, this, &UsbGadgetAdaptor::Ready);
     connect(m_usb, &UsbGadget::startRequested, this, &UsbGadgetAdaptor::StartRequested);
     connect(m_usb, &UsbGadget::failed, this, &UsbGadgetAdaptor::Failed);
@@ -1060,13 +1071,19 @@ UsbGadgetAdaptor::UsbGadgetAdaptor(UsbGadget *usb)
     connect(m_usb, &UsbGadget::cableUnplugged, this, &UsbGadgetAdaptor::CableUnplugged);
 }
 
-void UsbGadgetAdaptor::Start()
+void UsbGadgetAdaptor::Start(const QDBusMessage &message)
 {
+    if (!watchClient(m_client, message)) {
+        emit m_usb->log(QStringLiteral("usb: not starting: the application that asked for the wired session (%1) "
+                                       "has left already").arg(message.service()));
+        return;
+    }
     m_usb->start();
 }
 
 void UsbGadgetAdaptor::Stop()
 {
+    unwatchClient(m_client);
     m_usb->stop();
 }
 

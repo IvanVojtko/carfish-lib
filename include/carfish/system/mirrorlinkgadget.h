@@ -4,6 +4,7 @@
 
 #include <QByteArray>
 #include <QDBusAbstractAdaptor>
+#include <QDBusConnection>
 #include <QHash>
 #include <QList>
 #include <QObject>
@@ -15,7 +16,14 @@
 #include <atomic>
 #include <memory>
 
+class QDBusMessage;
+class QDBusServiceWatcher;
+
 namespace carfish {
+
+namespace gadgetutil {
+class KernelUsbLog;
+}
 
 // Root-side MirrorLink bring-up over USB.
 //
@@ -34,6 +42,12 @@ namespace carfish {
 // The unprivileged app then runs a MirrorLinkSession on the address. Only one
 // of UsbGadget (Android Auto) and MirrorLinkGadget can hold the USB at a time.
 // See docs/transport-mirrorlink.md.
+//
+// For logs from cars nobody of us can reach, the worker writes down what the
+// phone sees of the USB port: the bus state before it touches anything (was a
+// USB host talking to the phone?), each change of it afterwards, the USB role
+// and charger port type, and the kernel's lines about the controller. A port
+// that stays silent is reported (noUsbHost()).
 
 class MirrorLinkGadgetWorker : public QThread
 {
@@ -46,6 +60,7 @@ public:
         QString interface;                        // not empty: no gadget, this interface
     };
     explicit MirrorLinkGadgetWorker(const Options &options, QObject *parent = nullptr);
+    ~MirrorLinkGadgetWorker() override;
 
     void requestStop() { m_stop.store(true); }
 
@@ -54,6 +69,8 @@ signals:
     void ready(const QString &interface, const QString &address);
     void carAddress(const QString &address);
     void usbCommand(const QString &version);
+    void busState(const QString &state);
+    void noUsbHost();
     void failed(const QString &reason);
 
 protected:
@@ -76,6 +93,10 @@ private:
     void handleSetup(const unsigned char *setup);
     void restore();
     void logSome(const QString &key, const QString &line);
+    void logBefore();                // the port before the gadget is touched
+    void logKernel();                // new kernel lines about the USB
+    void reportNoHost(qint64 forMs);
+    QString portSummary() const;     // USB role and power
 
     Options m_options;
     std::atomic_bool m_stop{false};
@@ -95,6 +116,10 @@ private:
     std::unique_ptr<dhcp::Server> m_dhcpServer;
     int m_commands = 0;
     QHash<QString, int> m_logCounts;
+    bool m_hostBefore = false;       // a USB host was talking to the phone before the switch
+    bool m_hostAfter = false;        // and one has since
+    std::unique_ptr<gadgetutil::KernelUsbLog> m_kernel;
+    int m_kernelLines = 0;           // logged this session
 };
 
 // Owns the worker and re-emits its signals; exposed on D-Bus by
@@ -126,6 +151,8 @@ public:
 
     void start();
     void stop();
+    // A session is on (from start() until it stopped or failed).
+    bool running() const { return m_worker && m_worker->isRunning(); }
 
 signals:
     void log(const QString &line);
@@ -135,6 +162,16 @@ signals:
     void carAddress(const QString &address);
     // The car sent the MirrorLink USB command; version as "major.minor".
     void usbCommand(const QString &version);
+    // What the car does on the bus, each time it changes: the USB device
+    // state as the kernel names it ("not attached" while no USB host talks to
+    // the phone, "default" and "addressed" while one sets it up, "configured"
+    // once it has).
+    void busState(const QString &state);
+    // No USB host has talked to the phone for 20 s (after the switch, or
+    // after the last one left): the cable is not in, or it or the car's
+    // socket carries power only, or the car ignores the phone. The session
+    // goes on waiting; busState() tells when a host does turn up.
+    void noUsbHost();
     void failed(const QString &reason);
 
 private:
@@ -148,26 +185,35 @@ private:
 };
 
 // D-Bus face of MirrorLinkGadget (interface org.carfish.MirrorLink1).
+//
+// A session belongs to the client that called Start(): when that client
+// leaves the bus without Stop() (it crashed or was killed), the session is
+// stopped for it, so that the phone does not stay a network adapter with
+// usb-moded stopped. `bus` is the connection the gadget is exported on.
 class MirrorLinkGadgetAdaptor : public QDBusAbstractAdaptor
 {
     Q_OBJECT
     Q_CLASSINFO("D-Bus Interface", "org.carfish.MirrorLink1")
 public:
-    explicit MirrorLinkGadgetAdaptor(MirrorLinkGadget *gadget);
+    explicit MirrorLinkGadgetAdaptor(MirrorLinkGadget *gadget,
+                                     const QDBusConnection &bus = QDBusConnection::systemBus());
 
 public slots:
-    void Start();
+    void Start(const QDBusMessage &message);
     void Stop();
 
 signals:
     void Ready(const QString &interface, const QString &address);
     void CarAddress(const QString &address);
     void UsbCommand(const QString &version);
+    void BusState(const QString &state);
+    void NoUsbHost();
     void Failed(const QString &reason);
     void Log(const QString &line);
 
 private:
     MirrorLinkGadget *m_gadget;
+    QDBusServiceWatcher *m_client;   // the client the running session belongs to
 };
 
 // The MirrorLink version in the wValue of the USB command ("1.1"): low byte

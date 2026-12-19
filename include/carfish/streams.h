@@ -55,10 +55,21 @@ signals:
     void log(const QString &line);
 };
 
+// What an AudioStream emits through pcm().
+enum class AudioCodec {
+    Pcm, // interleaved signed 16-bit little-endian PCM
+    Aac, // AAC-LC: one raw access unit (1024 frames) per pcm() call, no ADTS
+         // header; the session adds the header or the codec config the car needs
+};
+
 // Supplies the media audio (music etc.): interleaved signed 16-bit little-
 // endian PCM at the rate and channel count the head unit asked for (normally
 // 48 kHz stereo). The session starts it when the head unit grants audio focus
 // and stops it when focus is lost. Chunks of 2048 frames match the stock phone.
+//
+// A head unit names one codec for its media audio. Most take PCM; one that
+// asks for AAC gets it only from a stream that can encode it: the session
+// calls setCodec() before start(), and falls back to PCM when it says no.
 class AudioStream : public QObject
 {
     Q_OBJECT
@@ -70,8 +81,12 @@ public:
     virtual void stop() = 0;
     // What is being captured, for the log (e.g. a PulseAudio source name).
     virtual QString describe() const { return QString(); }
+    // Produce this codec from the next start() on; false if it can't (the
+    // stream then stays as it was). PCM must always be accepted.
+    virtual bool setCodec(AudioCodec codec) { return codec == AudioCodec::Pcm; }
 
 signals:
+    // PCM chunks, or AAC access units after setCodec(AudioCodec::Aac).
     void pcm(const QByteArray &data, quint64 timestampUs);
     void log(const QString &line);
 };

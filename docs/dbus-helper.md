@@ -51,12 +51,21 @@ Routing is also reverted automatically when the car WiFi drops.
 | `Ready(s interface, s address)` | signal | The network is up: run a `MirrorLinkSession` on this address. |
 | `CarAddress(s address)` | signal | The car took this address by DHCP (each time it does). |
 | `UsbCommand(s version)` | signal | The car sent the MirrorLink USB command; its MirrorLink version, e.g. `1.1`. |
+| `BusState(s state)` | signal | The USB device state changed: `not attached` (no USB host talks to the phone), `default`, `addressed`, `configured`, `suspended`. |
+| `NoUsbHost()` | signal | No USB host has talked to the phone for 20 s (no cable, a cable or socket that only charges, or a car that ignores the phone). The attempt goes on. |
 | `Failed(s reason)` | signal | This attempt failed (no `f_ncm` in the kernel, USB in use for Android Auto, …). |
 | `Log(s line)` | signal | Progress; also written to the journal. |
 
 Only one of `Usb1` and `MirrorLink1` holds the gadget at a time; `Start()` on
 the other fails with "the phone's USB is in use for …". See
 [transport-mirrorlink.md](transport-mirrorlink.md).
+
+A session of either belongs to the client that called `Start()`: when that
+client leaves the bus without calling `Stop()` (it crashed or was killed), the
+helper stops the session and restores the normal USB. A one-shot caller such
+as `dbus-send` therefore cannot hold a session open. Both adaptors take the
+bus they are exported on as their second constructor argument (the system bus
+by default).
 
 ## A helper in 30 lines
 

@@ -2,6 +2,7 @@
 
 #include <QByteArray>
 #include <QDBusAbstractAdaptor>
+#include <QDBusConnection>
 #include <QElapsedTimer>
 #include <QTimer>
 #include <QObject>
@@ -11,6 +12,9 @@
 #include <QStringList>
 #include <QThread>
 #include <atomic>
+
+class QDBusMessage;
+class QDBusServiceWatcher;
 
 namespace carfish {
 
@@ -117,6 +121,8 @@ public:
 
     void start();
     void stop();
+    // A session is on (from start() until it stopped or failed).
+    bool running() const { return m_worker && m_worker->isRunning(); }
 
 signals:
     void log(const QString &line);
@@ -155,15 +161,20 @@ private:
 };
 
 // D-Bus face of UsbGadget (interface org.carfish.Usb1).
+//
+// A session belongs to the client that called Start(): when that client
+// leaves the bus without Stop() (it crashed or was killed), the session is
+// stopped for it, so that the phone does not stay an accessory with usb-moded
+// stopped. `bus` is the connection the gadget is exported on.
 class UsbGadgetAdaptor : public QDBusAbstractAdaptor
 {
     Q_OBJECT
     Q_CLASSINFO("D-Bus Interface", "org.carfish.Usb1")
 public:
-    explicit UsbGadgetAdaptor(UsbGadget *usb);
+    explicit UsbGadgetAdaptor(UsbGadget *usb, const QDBusConnection &bus = QDBusConnection::systemBus());
 
 public slots:
-    void Start();
+    void Start(const QDBusMessage &message);
     void Stop();
 
 signals:
@@ -176,6 +187,7 @@ signals:
 
 private:
     UsbGadget *m_usb;
+    QDBusServiceWatcher *m_client;   // the client the running session belongs to
 };
 
 } // namespace carfish

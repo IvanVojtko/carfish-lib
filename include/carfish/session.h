@@ -129,6 +129,17 @@ public:
     // it). Needed for the cluster's battery-at-arrival forecast; 0 = unknown.
     void setBatteryCapacityKwh(double kwh) { m_batteryKwh = kwh; }
 
+    // Keep the car's queue of media audio short, for games, where a sound
+    // must follow what is on the screen. Head units hold whatever audio
+    // reached them before their player started (a Ford SYNC 4 sat a steady
+    // second behind): while the car keeps more than targetMs of our audio
+    // unplayed for a whole second, some chunks are dropped (never two in a
+    // row) until it holds about targetMs. 0 turns it off; then silence gives
+    // the car its earlier cushion back, so music doesn't stutter on a WiFi
+    // hiccup. Needs a head unit that acknowledges audio as it plays; one that
+    // refills its own buffer after a trim is left alone for the session.
+    void setAudioLatencyTarget(int ms);
+
     // Applies at once to a running stream (VideoStream::updateLayout()), so a
     // user can adjust while watching the car screen; kept for the next one.
     void setScreenAdjust(const ScreenAdjust &adjust);
@@ -233,6 +244,8 @@ private:
         // audio
         int sampleRate = 48000;
         int channels = 2;
+        int codec = 1;           // MediaCodecType asked for in MEDIA_SETUP (1 = PCM)
+        bool configured = false; // the head unit answered MEDIA_SETUP (MEDIA_CONFIG)
         // diagnostics (per stats interval)
         int txFrames = 0;
         int acks = 0;
@@ -266,6 +279,8 @@ private:
     void dispatchRelative(quint32 keycode, int delta); // rotary/knob/scroll steps
     void onSensorBatch(const QByteArray &body);
     void onAudioFocus(const QByteArray &body);
+    // A few seconds after the channel opens: say where media audio setup stalled.
+    void checkMediaAudioSetup();
 
     // Microphone (car mic -> phone). Opened on demand (e.g. a voice key).
     void requestMicrophone(bool on);
@@ -343,6 +358,22 @@ private:
     ScreenAdjust m_adjust;
     qint64 m_lastNavSendMs = 0;
     QTimer m_navFlush;             // trailing send when an update hits the rate floor
+    // Media audio latency trim (setAudioLatencyTarget()).
+    void resetAudioTrim();
+    int m_audioTargetMs = 0;
+    bool m_audioTrimRefused = false; // the car refilled its buffer: trimming won't help
+    qint64 m_audioLastAckMs = 0;
+    qint64 m_audioWindowStartMs = 0;
+    int m_audioWindowMin = -1;       // lowest queue seen in the current window (-1 = none)
+    int m_audioBaseline = -1;        // the car's queue before any trim (chunks)
+    int m_audioToDrop = 0;           // chunks still to drop
+    int m_audioSinceDrop = 0;
+    int m_audioDropped = 0;          // dropped in the current trim
+    int m_audioRefills = 0;
+    int m_audioSentSinceAck = 0;     // a car that refills plays (and acks) nothing for a while
+    int m_rxSinceAudioAck = 0;       // ... but keeps talking (a stalled link doesn't)
+    bool m_audioTrimmed = false;     // chunks were dropped since the target was set
+    QByteArray m_audioSilence;       // one chunk of silence, the size of the last one
     bool m_navRerouting = false;   // STATUS(REROUTING) sent, waiting for the new route
     bool m_navWantsImages = false; // cluster type IMAGE: legacy turn events carry a PNG
     int m_navImgW = 0, m_navImgH = 0;

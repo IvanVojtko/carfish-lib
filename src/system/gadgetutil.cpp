@@ -1,5 +1,10 @@
 #include "gadgetutil_p.h"
 
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#include <QDBusMessage>
+#include <QDBusReply>
+#include <QDBusServiceWatcher>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -8,10 +13,13 @@
 #include <QProcess>
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <fcntl.h>
 #include <future>
 #include <memory>
 #include <thread>
+#include <unistd.h>
 
 namespace carfish {
 namespace gadgetutil {
@@ -145,6 +153,111 @@ QString udcState(const QString &udc)
                          : readTrim(QStringLiteral("%1/%2/state").arg(QLatin1String(kUdcClass), udc));
 }
 
+QString usbRole()
+{
+    const QDir d(QStringLiteral("/sys/class/usb_role"));
+    const QStringList e = d.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::System);
+    return e.isEmpty() ? QString() : readTrim(d.filePath(e.first()) + QStringLiteral("/role"));
+}
+
+QString selectedUsbType(const QString &usbTypeFile)
+{
+    const int open = usbTypeFile.indexOf(QLatin1Char('['));
+    const int close = usbTypeFile.indexOf(QLatin1Char(']'), open + 1);
+    return (open < 0 || close < 0) ? QString() : usbTypeFile.mid(open + 1, close - open - 1).trimmed();
+}
+
+QString usbPower()
+{
+    const QDir d(QStringLiteral("/sys/class/power_supply"));
+    QStringList powered;
+    for (const QString &name : d.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::System)) {
+        const QString dir = d.filePath(name);
+        // "USB", "USB_DCP", ... : supplies fed from the USB port.
+        if (!readTrim(dir + QStringLiteral("/type")).startsWith(QLatin1String("USB")))
+            continue;
+        const QString online = readTrim(dir + QStringLiteral("/online"));
+        if (online.isEmpty() || online == QLatin1String("0"))
+            continue;
+        const QString type = selectedUsbType(readTrim(dir + QStringLiteral("/usb_type")));
+        powered << (type.isEmpty() ? name : name + QLatin1Char(' ') + type);
+    }
+    return powered.isEmpty() ? QStringLiteral("no USB power") : powered.join(QStringLiteral(", "));
+}
+
+KernelUsbLog::~KernelUsbLog()
+{
+    if (m_fd >= 0)
+        ::close(m_fd);
+}
+
+void KernelUsbLog::open()
+{
+    if (m_fd >= 0)
+        return;
+    m_fd = ::open("/dev/kmsg", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (m_fd >= 0)
+        ::lseek(m_fd, 0, SEEK_END);
+}
+
+bool KernelUsbLog::ofInterest(const QString &line)
+{
+    const QString low = line.toLower();
+    // Repeated every few seconds whatever happens.
+    static const char *const noise[] = {
+        "pending wakeup", "suspend_common", "resume_common", "wlan", "conninfra", "usb_boost", "hwrscs",
+        "remap_axi",
+    };
+    for (const char *n : noise) {
+        if (low.contains(QLatin1String(n)))
+            return false;
+    }
+    // The device controllers of the phones this runs on and the gadget core,
+    // and what decides whether the port is taken for a data port: the Type-C
+    // attach state and the charger's port detection (BC 1.2) result. Not all
+    // of the Type-C and charger drivers' lines: with a USB Power Delivery
+    // source attached they write thirty a second.
+    static const char *const wanted[] = {
+        "mtu3", "musb", "dwc3", "gadget", "configfs", "usb_role", "port stat", "typec_pd_attach", "typec:**",
+    };
+    for (const char *w : wanted) {
+        if (low.contains(QLatin1String(w)))
+            return true;
+    }
+    return false;
+}
+
+QStringList KernelUsbLog::take()
+{
+    QStringList lines;
+    if (m_fd < 0)
+        return lines;
+    char buf[1024];
+    for (;;) {
+        const ssize_t n = ::read(m_fd, buf, sizeof(buf) - 1);
+        if (n < 0 && errno == EPIPE)
+            continue; // overrun: the next read continues with what is still there
+        if (n <= 0)
+            break;    // EAGAIN: nothing new
+        buf[n] = 0;
+        // "priority,sequence,time,flags;text", then continuation lines.
+        QString record = QString::fromLatin1(buf);
+        record = record.left(record.indexOf(QLatin1Char('\n'))).trimmed();
+        const int semi = record.indexOf(QLatin1Char(';'));
+        if (semi >= 0)
+            record = record.mid(semi + 1);
+        if (!ofInterest(record))
+            continue;
+        if (m_allowance > 0) {
+            --m_allowance;
+            lines << record.left(200);
+        } else {
+            ++m_dropped;
+        }
+    }
+    return lines;
+}
+
 static QMutex g_claimMutex;
 static const char *g_claimedBy = nullptr;
 static QElapsedTimer g_lastWork;
@@ -180,6 +293,39 @@ qint64 msSinceWork()
 {
     QMutexLocker lock(&g_claimMutex);
     return g_lastWork.isValid() ? g_lastWork.elapsed() : (qint64(1) << 40);
+}
+
+QDBusServiceWatcher *newClientWatch(const QDBusConnection &bus, QObject *parent)
+{
+    auto *watch = new QDBusServiceWatcher(parent);
+    watch->setConnection(bus);
+    watch->setWatchMode(QDBusServiceWatcher::WatchForUnregistration);
+    return watch;
+}
+
+bool watchClient(QDBusServiceWatcher *watch, const QDBusMessage &caller)
+{
+    const QString name = caller.service();
+    if (name.isEmpty()) { // not called over a bus
+        unwatchClient(watch);
+        return true;
+    }
+    watch->setWatchedServices({ name });
+    // One that left between its call and now would never be reported.
+    QDBusConnectionInterface *bus = watch->connection().interface();
+    if (!bus)
+        return true;
+    const QDBusReply<bool> there = bus->isServiceRegistered(name);
+    if (there.isValid() && !there.value()) {
+        unwatchClient(watch);
+        return false;
+    }
+    return true;
+}
+
+void unwatchClient(QDBusServiceWatcher *watch)
+{
+    watch->setWatchedServices(QStringList());
 }
 
 } // namespace gadgetutil

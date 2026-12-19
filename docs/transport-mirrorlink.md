@@ -76,6 +76,42 @@ A helper restarted in the middle of a session finds `ncm.ml` / `ffs.ml` at its
 next start, removes them and gives the gadget back. UDC writes are timed as in
 the Android Auto gadget ([transport-usb.md](transport-usb.md)).
 
+A session belongs to the D-Bus client that called `Start()`. If that client
+leaves the bus without `Stop()` (the application crashed or was killed), the
+adaptor stops the session and the phone gets its normal USB back. The same
+holds for `org.carfish.Usb1`.
+
+### What the log says about the USB port
+
+A car nobody can reach is debugged from a log, so the worker writes down what
+the phone sees of the port:
+
+* **Before it touches anything**: `usb: before the switch: bus state
+  configured (a USB host is talking to the phone), USB role device, power:
+  primary_chg SDP; gadget 0x0e8d:0x0afe on the bus with mass_storage.usb0`.
+  This is the line that tells a cable problem from a problem with the switch:
+  `configured` here means the cable and the car's socket carry data.
+* **Each change of the bus state afterwards** (`usb: bus state …`, also the
+  `BusState(state)` signal): `not attached` while no USB host talks to the
+  phone, `default` / `addressed` while one sets it up, `configured` once it
+  has.
+* **The kernel's lines** about the USB controller, the gadget, the Type-C
+  attach state and the charger's port detection (`usb: kernel: …`), read live
+  from `/dev/kmsg`: on these phones the kernel's own buffer holds a couple of
+  minutes. A cable plugged into a computer reads, on a MediaTek phone:
+  `TYPEC:** Attached.SNK`, `port stat: 13(SDP)`, `ssusb_set_mode device`,
+  `gadget (high-speed) pullup D+`, `gadget RESET`.
+* **A silent port**: when no USB host has talked to the phone for 20 s, one
+  line with the bus state, the USB role, the power on the port and what that
+  combination looks like (no cable, a charger, a cable or socket with only the
+  power wires, or a car that was there before the switch and did not come
+  back), and the `NoUsbHost()` signal. The session goes on waiting.
+
+The charger's port detection cannot tell a data port from open data wires:
+both are `SDP`. So `power: … SDP` and a USB mode chosen by usb-moded do not
+show that the car is a USB host; only a bus state other than `not attached`
+does.
+
 ### DHCP details
 
 `dhcp::Server` (no sockets, tested in `tests/test_dhcp.cpp`):

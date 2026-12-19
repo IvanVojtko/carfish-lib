@@ -34,6 +34,15 @@ signals:
     // The car sent the MirrorLink USB command: it is a MirrorLink head unit of
     // that version ("1.1").
     void usbCommand(const QString &version);
+    // What the car does on the USB bus, each time it changes: "not attached"
+    // while no USB host talks to the phone, "configured" once one has set it
+    // up (the kernel's names for the USB device states).
+    void busState(const QString &state);
+    // No USB host has talked to the phone for 20 s: the cable is not in, or
+    // it or the car's socket carries power only, or the car ignores the
+    // phone. The helper's log says which it looks like. The attempt goes on;
+    // busState() tells when a host turns up after all.
+    void noUsbHost();
     void failed(const QString &reason);
     void log(const QString &line);
 

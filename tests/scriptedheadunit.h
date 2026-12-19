@@ -154,7 +154,9 @@ private:
                 send(0, ::aap::MSG_SERVICE_DISCOVERY_RESPONSE, r.SerializeAsString());
                 break;
             }
-            default: break;
+            // Anything else on the control channel (audio focus requests, ...)
+            // is kept for the test to look at.
+            default: m_received.append(Received{m.channel, m.id(), body}); break;
             }
             return;
         }
