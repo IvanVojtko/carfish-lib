@@ -18,7 +18,10 @@ namespace carfish {
 //   * keep the internet on cellular while the car's AP (no uplink) carries only
 //     the projection traffic (drop the car WiFi's default route),
 // and the service reverts the routing automatically when the car's WiFi drops
-// or the app calls Release. Nothing here is car-specific.
+// or the app calls Release. While mobile data is not connected it says why in
+// the log and asks connman to connect it. The joined service is remembered in
+// /run, so a restarted helper carries on (or cleans up) instead of forgetting
+// the car WiFi. Nothing here is car-specific.
 class WifiHelper : public QObject
 {
     Q_OBJECT
@@ -44,10 +47,19 @@ private:
     void applyRouting(const QVariantMap &ipv4);
     void applyRoutingFromService(); // re-read the service's IPv4 and apply
     void enforceCellularDefault();  // pin the kernel default route to cellular
-    bool cellularRoute(QString &iface, QString &gw); // active cellular iface + gw
+    // Active cellular iface + gw. When there is none: `why` says what connman
+    // shows instead, `idlePath` names a service that could be connected.
+    bool cellularRoute(QString &iface, QString &gw, QString *why = nullptr, QString *idlePath = nullptr);
+    void connectCellular(const QString &path); // ask connman to bring mobile data up
     void logDiagnostics();          // log resolv.conf + default route after the change
     QString scanSummary() const;    // what the last WiFi scan saw, for "not reachable" logs
-    void revertRouting();
+    // leave: disconnect the car WiFi even when the routing was never changed
+    // (Release while still connecting, or after the change failed).
+    void revertRouting(bool leave = false);
+    void started();            // first turn of the event loop: log, pick up saved state
+    void saveState() const;    // remember the rerouted service across a helper restart
+    void clearState() const;
+    void restoreState();
 
     QString m_ssid;
     QString m_passphrase;
@@ -60,6 +72,9 @@ private:
     int m_joinGen = 0;        // bumped by join()/release(); stale async replies are ignored
     int m_routeAttempts = 0;  // retries waiting for the car WiFi IPv4 to settle
     bool m_cellularPinned = false; // last enforce result (for quiet logging)
+    QString m_cellularWhy;    // last logged reason for "no mobile data" (log on change)
+    QString m_cellularError;  // last logged connman error for the mobile data connect
+    int m_cellularChecks = 0; // checks without mobile data; paces the connect requests
     QTimer m_retry;
     QTimer m_routeRetry;
     QTimer m_enforce;         // re-assert the cellular default route while on car WiFi

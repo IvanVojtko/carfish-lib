@@ -9,12 +9,16 @@
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
 #include <QDBusReply>
+#include <QCoreApplication>
 #include <QFile>
 #include <QProcess>
 #include <QStringList>
 
 static const QString kConnman = QStringLiteral("net.connman");
 static const QString kServiceIface = QStringLiteral("net.connman.Service");
+// The rerouted car WiFi service (path, interface), kept while the change is in
+// force. /run is a tmpfs: a reboot, which also drops the WiFi, forgets it.
+static const QString kStateFile = QStringLiteral("/run/carfish-helper-wifi");
 
 namespace {
 struct ConnmanObject {
@@ -65,6 +69,72 @@ WifiHelper::WifiHelper(QObject *parent)
     // the moment cellular is back.
     m_enforce.setInterval(4000);
     connect(&m_enforce, &QTimer::timeout, this, &WifiHelper::enforceCellularDefault);
+    // Once the event loop runs, i.e. after main() has put us on the bus, so the
+    // lines reach a listening app.
+    QTimer::singleShot(0, this, &WifiHelper::started);
+}
+
+void WifiHelper::started()
+{
+    // In the app's log a start in the middle of a session shows that the helper
+    // was restarted under it.
+    emit log(QStringLiteral("helper: started (pid %1)").arg(QCoreApplication::applicationPid()));
+    restoreState();
+}
+
+void WifiHelper::saveState() const
+{
+    QFile f(kStateFile);
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        f.write((m_servicePath + QLatin1Char('\n') + m_wifiIface + QLatin1Char('\n')).toUtf8());
+}
+
+void WifiHelper::clearState() const
+{
+    QFile::remove(kStateFile);
+}
+
+// A helper that was restarted while the phone sat on the car WiFi used to come
+// back knowing nothing: nobody re-asserted the cellular route, and Release found
+// nothing to undo, so the phone stayed on the car's dead network. Pick the
+// session up again from the saved service instead.
+void WifiHelper::restoreState()
+{
+    QFile f(kStateFile);
+    if (!f.open(QIODevice::ReadOnly))
+        return;
+    const QStringList lines = QString::fromUtf8(f.readAll()).split(QLatin1Char('\n'));
+    f.close();
+    const QString path = lines.value(0).trimmed();
+    if (!path.startsWith(QLatin1String("/net/connman/service/"))) {
+        clearState();
+        return;
+    }
+    QDBusConnection bus = QDBusConnection::systemBus();
+    QDBusInterface svc(kConnman, path, kServiceIface, bus);
+    QDBusReply<QVariantMap> props = svc.call(QStringLiteral("GetProperties"));
+    const QString state = props.value().value(QStringLiteral("State")).toString();
+    if (state == QLatin1String("ready") || state == QLatin1String("online")) {
+        m_servicePath = path;
+        m_wifiIface = lines.value(1).trimmed();
+        m_ready = true;
+        m_rerouted = true;
+        bus.connect(kConnman, path, kServiceIface, QStringLiteral("PropertyChanged"), this,
+                    SLOT(onServicePropertyChanged(QString, QDBusVariant)));
+        emit log(QStringLiteral("helper: restarted while on the car WiFi; keeping internet on cellular again"));
+        m_cellularPinned = false;
+        enforceCellularDefault();
+        m_enforce.start();
+        return;
+    }
+    // The car WiFi is gone already; connman has dropped its route. Only the
+    // gatewayless manual config is left to undo, for the next clean join.
+    QVariantMap cfg;
+    cfg.insert(QStringLiteral("Method"), QStringLiteral("dhcp"));
+    svc.call(QStringLiteral("SetProperty"), QStringLiteral("IPv4.Configuration"),
+             QVariant::fromValue(QDBusVariant(QVariant(cfg))));
+    clearState();
+    emit log(QStringLiteral("helper: restarted after a car WiFi session; its WiFi is back on automatic addressing"));
 }
 
 // Re-read the joined service's IPv4 and (re)apply the routing change. Used by the
@@ -109,7 +179,9 @@ void WifiHelper::release()
     m_routeRetry.stop();
     m_enforce.stop();
     m_cellularPinned = false;
-    revertRouting();
+    // Leave the car WiFi whatever state we think the routing is in: its network
+    // has no internet, so staying on it is never what the phone wants.
+    revertRouting(true);
     stopWatching();
     m_servicePath.clear();
     m_ready = false;
@@ -178,6 +250,7 @@ void WifiHelper::watchService(const QString &path)
     if (priorMethod == QLatin1String("manual"))
         emit log(QStringLiteral("helper: reset a stale manual IPv4 config to dhcp before connecting"));
     m_rerouted = false;
+    clearState();
 
     QDBusMessage msg = QDBusMessage::createMethodCall(kConnman, path, kServiceIface, QStringLiteral("Connect"));
     auto *w = new QDBusPendingCallWatcher(bus.asyncCall(msg, 60000), this);
@@ -353,6 +426,7 @@ void WifiHelper::applyRouting(const QVariantMap &ipv4)
                                   QVariant::fromValue(QDBusVariant(QVariant(cfg))));
     if (r.isValid()) {
         m_rerouted = true;
+        saveState();
         emit log(QStringLiteral("helper: internet kept on cellular (car WiFi %1/%2, no default route)")
                      .arg(addr, mask));
     } else {
@@ -364,33 +438,85 @@ void WifiHelper::applyRouting(const QVariantMap &ipv4)
     // Pin the kernel default route to cellular ourselves, and keep re-asserting it
     // (m_enforce) so it recovers if cellular was briefly not ready at join time.
     m_cellularPinned = false;
+    m_cellularWhy.clear();
+    m_cellularError.clear();
+    m_cellularChecks = 0;
     enforceCellularDefault();
     m_enforce.start();
     QTimer::singleShot(1500, this, &WifiHelper::logDiagnostics);
     QTimer::singleShot(5500, this, &WifiHelper::logDiagnostics);
 }
 
-// Find the active cellular service's interface and gateway from connman.
-bool WifiHelper::cellularRoute(QString &iface, QString &gw)
+// Find the active cellular service's interface and gateway from connman. When
+// mobile data is not connected, `why` gets what connman shows instead (for the
+// log) and `idlePath` a service that is merely idle and may be asked to connect.
+bool WifiHelper::cellularRoute(QString &iface, QString &gw, QString *why, QString *idlePath)
 {
     QDBusInterface mgr(kConnman, QStringLiteral("/"), QStringLiteral("net.connman.Manager"),
                        QDBusConnection::systemBus());
     QDBusReply<ConnmanObjectList> services = mgr.call(QStringLiteral("GetServices"));
-    if (!services.isValid())
+    if (!services.isValid()) {
+        if (why)
+            *why = QStringLiteral("connman did not list its services (%1)").arg(services.error().message());
         return false;
+    }
+    QString seen; // the first mobile data service that cannot carry traffic
     for (const ConnmanObject &s : services.value()) {
         if (s.props.value(QStringLiteral("Type")).toString() != QLatin1String("cellular"))
             continue;
         const QString state = s.props.value(QStringLiteral("State")).toString();
-        if (state != QLatin1String("ready") && state != QLatin1String("online"))
+        const QString name = s.props.value(QStringLiteral("Name")).toString();
+        if (state == QLatin1String("ready") || state == QLatin1String("online")) {
+            const QVariantMap ipv4 = qdbus_cast<QVariantMap>(s.props.value(QStringLiteral("IPv4")));
+            const QVariantMap eth = qdbus_cast<QVariantMap>(s.props.value(QStringLiteral("Ethernet")));
+            iface = eth.value(QStringLiteral("Interface")).toString();
+            gw = ipv4.value(QStringLiteral("Gateway")).toString();
+            if (!iface.isEmpty())
+                return true;
+            if (seen.isEmpty())
+                seen = QStringLiteral("\"%1\" is %2 but connman names no interface for it").arg(name, state);
             continue;
-        const QVariantMap ipv4 = qdbus_cast<QVariantMap>(s.props.value(QStringLiteral("IPv4")));
-        const QVariantMap eth = qdbus_cast<QVariantMap>(s.props.value(QStringLiteral("Ethernet")));
-        iface = eth.value(QStringLiteral("Interface")).toString();
-        gw = ipv4.value(QStringLiteral("Gateway")).toString();
-        return !iface.isEmpty();
+        }
+        if (!seen.isEmpty())
+            continue;
+        seen = QStringLiteral("\"%1\" is %2").arg(name, state.isEmpty() ? QStringLiteral("in no state") : state);
+        const QString error = s.props.value(QStringLiteral("Error")).toString();
+        if (!error.isEmpty())
+            seen += QStringLiteral(" (error: %1)").arg(error);
+        // Sailfish's mobile data switch is this service's AutoConnect: leave a
+        // connection the user turned off alone.
+        if (!s.props.value(QStringLiteral("AutoConnect")).toBool())
+            seen += QStringLiteral(" and not set to connect (mobile data switched off?)");
+        else if (idlePath && (state == QLatin1String("idle") || state == QLatin1String("failure")))
+            *idlePath = s.path.path();
     }
+    if (why)
+        *why = seen.isEmpty()
+                ? QStringLiteral("connman lists no mobile data service (no SIM, flight mode or modem off?)")
+                : QStringLiteral("mobile data service ") + seen;
     return false;
+}
+
+// connman normally connects mobile data by itself; seen in the field: it sat
+// unconnected for the whole 8 minutes the phone was on the car WiFi. Ask.
+void WifiHelper::connectCellular(const QString &path)
+{
+    QDBusMessage msg = QDBusMessage::createMethodCall(kConnman, path, kServiceIface, QStringLiteral("Connect"));
+    auto *w = new QDBusPendingCallWatcher(QDBusConnection::systemBus().asyncCall(msg, 60000), this);
+    connect(w, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *w) {
+        w->deleteLater();
+        QDBusPendingReply<> r = *w;
+        if (!r.isError())
+            return; // the next check pins the route and logs it
+        const QString name = r.error().name();
+        if (name == QLatin1String("net.connman.Error.InProgress")
+                || name == QLatin1String("net.connman.Error.AlreadyConnected"))
+            return;
+        if (r.error().message() == m_cellularError)
+            return; // asked again every 20 s: say each different answer once
+        m_cellularError = r.error().message();
+        emit log(QStringLiteral("helper: connman could not connect mobile data: %1").arg(m_cellularError));
+    });
 }
 
 // Make cellular the kernel default route while we're on the car WiFi: delete any
@@ -401,14 +527,28 @@ void WifiHelper::enforceCellularDefault()
         m_enforce.stop();
         return; // only while the car WiFi routing override is active
     }
-    QString cellIface, cellGw;
-    if (!cellularRoute(cellIface, cellGw)) {
-        // Log only on transition so the 4 s re-check isn't spammy.
-        if (m_cellularPinned)
-            emit log(QStringLiteral("helper: cellular not ready; internet paused until it returns"));
+    QString cellIface, cellGw, why, idlePath;
+    if (!cellularRoute(cellIface, cellGw, &why, &idlePath)) {
+        // Say what connman shows, once per different answer (the re-check runs
+        // every 4 s). Before this the missing pin left no trace in the log.
+        if (why != m_cellularWhy) {
+            m_cellularWhy = why;
+            emit log(QStringLiteral("helper: no internet while on the car WiFi: %1; checking every %2 s")
+                         .arg(why).arg(m_enforce.interval() / 1000));
+        }
         m_cellularPinned = false;
+        // Idle with nothing in its way: ask connman to connect it, now and on
+        // every 5th check after (20 s).
+        if (!idlePath.isEmpty() && m_cellularChecks++ % 5 == 0) {
+            if (m_cellularChecks == 1)
+                emit log(QStringLiteral("helper: asking connman to connect mobile data"));
+            connectCellular(idlePath);
+        }
         return;
     }
+    m_cellularWhy.clear();
+    m_cellularError.clear();
+    m_cellularChecks = 0;
     const QString wifiIface = m_wifiIface.isEmpty() ? QStringLiteral("wlan0") : m_wifiIface;
     // Absolute path: the helper's systemd PATH may lack /usr/sbin, and a bare
     // "ip" that fails to launch would make this route pinning a silent no-op.
@@ -455,11 +595,14 @@ void WifiHelper::logDiagnostics()
     }
 }
 
-void WifiHelper::revertRouting()
+void WifiHelper::revertRouting(bool leave)
 {
     m_enforce.stop();
     m_cellularPinned = false;
-    if (!m_rerouted || m_servicePath.isEmpty())
+    m_cellularWhy.clear();
+    m_cellularError.clear();
+    m_cellularChecks = 0;
+    if (m_servicePath.isEmpty() || (!m_rerouted && !leave))
         return;
 
     // The car WiFi has no internet. If we just revert it to DHCP, connman
@@ -470,8 +613,10 @@ void WifiHelper::revertRouting()
     //   2. disconnect the car WiFi service so its dead default route is removed
     //      (cellular then stays the only default); connman keeps the saved config;
     //   3. restore the service's DHCP config for the next clean join.
+    // Without our routing change (leave) there is nothing to pin: connman moves
+    // the default route itself when the service disconnects.
     QString cellIface, cellGw;
-    if (cellularRoute(cellIface, cellGw)) {
+    if (m_rerouted && cellularRoute(cellIface, cellGw)) {
         auto ip = [](const QStringList &args) {
             QProcess p;
             p.start(QStringLiteral("/usr/sbin/ip"), args);
@@ -489,8 +634,10 @@ void WifiHelper::revertRouting()
     cfg.insert(QStringLiteral("Method"), QStringLiteral("dhcp"));
     svc.call(QStringLiteral("SetProperty"), QStringLiteral("IPv4.Configuration"),
              QVariant::fromValue(QDBusVariant(QVariant(cfg))));
+    emit log(m_rerouted ? QStringLiteral("helper: released car WiFi; internet stays on cellular")
+                        : QStringLiteral("helper: left the car WiFi"));
     m_rerouted = false;
-    emit log(QStringLiteral("helper: released car WiFi; internet stays on cellular"));
+    clearState();
 }
 
 // ---------------------------------------------------------------- adaptor

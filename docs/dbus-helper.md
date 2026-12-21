@@ -22,12 +22,14 @@ the same name to the clients).
 | Member | Kind | Description |
 |---|---|---|
 | `Join(s ssid, s passphrase, s bssid)` | method | Start joining the head unit's access point; returns at once. Then: no default route over the car WiFi, cellular pinned as default. |
-| `Release()` | method | Leave the car WiFi and restore routing (cellular first, then disconnect, then DHCP config back). |
+| `Release()` | method | Leave the car WiFi and restore routing (cellular first, then disconnect, then DHCP config back). Disconnects the car WiFi also when the routing was never changed, e.g. while still connecting. |
 | `Joined(s localAddress)` | signal | On the access point, with the phone's address. |
 | `Failed(s reason)` | signal | Join failed (after retries). |
 | `Log(s line)` | signal | Progress for the app's log. |
 
-Routing is also reverted automatically when the car WiFi drops.
+Routing is also reverted automatically when the car WiFi drops. The helper
+logs `helper: started (pid …)` when it comes up; restarted while on the car
+WiFi, it picks the session up from `/run/carfish-helper-wifi`.
 
 ### `org.carfish.Usb1` at `/org/carfish/Usb` — USB gadget (`UsbGadget`)
 

@@ -117,6 +117,15 @@ into the car. The root helper (`WifiHelper`) therefore, after joining:
    join — so there is no window where data is dark;
 4. retries on `net.connman.Error.NoCarrier` (a stale saved service when joining
    too early, e.g. on automatic start) with a rescan.
+5. while connman shows no connected mobile data service, logs what it shows
+   instead ("no internet while on the car WiFi: mobile data service … is
+   idle"), once per different answer, and asks connman to connect an idle one
+   every 20 s, unless its `AutoConnect` is off (Sailfish's mobile data
+   switch);
+6. keeps the rerouted service in `/run/carfish-helper-wifi`, so a helper that
+   is restarted mid-session goes on re-asserting the route and can still
+   release; `Release` leaves the car WiFi even if the routing change never
+   happened.
 
 ## TCP
 
