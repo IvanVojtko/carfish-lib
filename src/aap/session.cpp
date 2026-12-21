@@ -798,10 +798,17 @@ void Session::onServiceDiscovery(const QByteArray &body)
                     layoutFrame(mode.size, mode.widthMargin, mode.heightMargin,
                                 vc.has_ui_config() ? &vc.ui_config() : nullptr,
                                 &mode.contentRect, &mode.contentInsets);
-                    log(tr("video config %1: %2x%3@%4 margins %5x%6 dpi %7%8")
+                    // With its codec, so a log from a user's car shows whether
+                    // the head unit offers anything but H.264 (larger pictures
+                    // than 1920 a side come as H.265). A config names its own,
+                    // or leaves it to the sink.
+                    const QString codec = vc.has_video_codec_type() ? codecName(vc.video_codec_type())
+                            : sink.has_codec_type() ? tr("%1 (the sink's)").arg(codecName(sink.codec_type()))
+                                                    : tr("codec not given");
+                    log(tr("video config %1: %2x%3@%4 margins %5x%6 dpi %7%8, %9")
                             .arg(info.videoModes.size()).arg(mode.size.width()).arg(mode.size.height())
                             .arg(mode.fps).arg(mode.widthMargin).arg(mode.heightMargin).arg(mode.density)
-                            .arg(vc.has_ui_config() ? describeUiConfig(vc.ui_config()) : QString()));
+                            .arg(vc.has_ui_config() ? describeUiConfig(vc.ui_config()) : QString(), codec));
                     info.videoModes.append(mode);
                 }
                 m_channels.insert(ch, info);
