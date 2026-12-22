@@ -128,6 +128,30 @@ around the car's driving lock. The consequence is the one the specification
 intends: the picture is shown while parked and hidden while driving. Do not
 submit code that fakes attestation or certification.
 
+### The opt-in `claimCertified` flag
+
+`MirrorLinkSession::Config::claimCertified` (off by default) changes what the
+phone *says* about itself where the state is self-reported: the certified
+trust level (`0x00A0`) in the application list and the VNC context, and "true"
+to the certification queries (`GetAppCertificationStatus`,
+`GetCertifiedApplicationsList`). It embeds no key material and forges nothing
+cryptographic: device attestation still answers "not available", the
+application list is still unsigned, and a head unit that verifies any of that
+is not fooled by the flag.
+
+`Config::appCertificate` (empty by default) is the operator's own answer to
+`GetApplicationCertificateInfo`, sent as it is: for a head unit on a test bench
+that was set up to trust that certificate. The library makes no certificate and
+holds no key; a head unit that checks the CCC's signature rejects anything
+else, so the field does nothing on a car as it left the factory.
+
+What the flag does is lift a head unit's driving lock — a distraction-safety
+feature — on a car its operator connects. That is the operator's decision
+about their own vehicle, made with open eyes; the flag exists so the decision
+does not require patching the library, and it stays off unless the application
+sets it. The rule above stands for the library's default behaviour and for
+contributions: nothing fake is shipped, enabled, or default-on.
+
 ## The root helper
 
 The privileged helper ([dbus-helper.md](dbus-helper.md)) exposes a few fixed

@@ -25,6 +25,11 @@ the wire helpers in `mirrorlinkvnc.h` and `mirrorlinkupnp.h`, tests in
   library has none and does not pretend to (see [security.md](security.md#mirrorlink)).
   While driving, the car hides the picture and says why
   (`MirrorLinkSession::blocked()`).
+* **Opt-in certified claim.** `Config::claimCertified` (off by default)
+  reports the certified trust level and answers the car's certification
+  queries "true"; a head unit that reads the self-reported state then shows
+  the picture while driving. Nothing cryptographic is forged — see
+  [security.md](security.md#the-opt-in-claimcertified-flag).
 * **No audio.** MirrorLink's own audio (RTP) is not implemented. Phones use
   their Bluetooth link to the car for sound, as certified phones mostly did.
 * **800 × 480**, uncompressed, at the rate the car asks for (a VW MIB2 managed
@@ -119,7 +124,7 @@ weeks to a double escape: the car got text back instead of its profile).
 | `LaunchApplication(AppID)` | `AppURI`; the application comes to the foreground; `AppStatusUpdate` event after the response |
 | `TerminateApplication(AppID)` | `true`; status `Notrunning` |
 | `GetApplicationStatus(AppID or *)` | `Foreground` / `Background` / `Notrunning` per id |
-| `GetApplicationCertificateInfo`, `GetCertifiedApplicationsList`, `GetAppCertificationStatus` | empty / empty / `false`: nothing is certified |
+| `GetApplicationCertificateInfo`, `GetCertifiedApplicationsList`, `GetAppCertificationStatus` | empty / empty / `false`: nothing is certified. With `Config::claimCertified`: the advertised ids and `true` for the last two; `Config::appCertificate`, when set, answers the first as it is |
 | `SetAllowedApplicationsList` | accepted and logged |
 
 Application ids compare by value (`0x1` = `0x00000001`); a status is returned

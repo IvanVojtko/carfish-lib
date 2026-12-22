@@ -307,6 +307,13 @@ bool MirrorLinkSession::start(QString *error)
     d->clientProfileSet = false;
     d->subscriptions.clear();
     d->logCounts.clear();
+    // Config::claimCertified reports the certified trust level. The
+    // application list and the context below take it from the applications.
+    if (d->config.claimCertified) {
+        for (App &a : d->apps)
+            a.trustLevel = kTrustCertified;
+        d->log(QStringLiteral("claimCertified: the applications are reported as certified; the phone has no CCC certificate"));
+    }
     d->context = ContextInformation();
     d->context.appId = d->apps.first().id;
     d->context.appCategory = d->apps.first().category;
@@ -840,13 +847,36 @@ QByteArray MirrorLinkSession::Private::handleSoap(const HttpRequest &request, co
         return answer({ { QStringLiteral("AppURI"), uri } });
     }
 
-    // Certification: this phone has no application certificates.
-    if (action == QLatin1String("GetApplicationCertificateInfo"))
-        return answer({ { QStringLiteral("AppCertification"), QString() } });
-    if (action == QLatin1String("GetCertifiedApplicationsList"))
-        return answer({ { QStringLiteral("CertifiedAppList"), QString() } });
-    if (action == QLatin1String("GetAppCertificationStatus"))
-        return answer({ { QStringLiteral("AppCertified"), QStringLiteral("false") } });
+    // Certification. The phone has no application certificates and says so,
+    // unless Config::claimCertified: then it answers as a certified phone
+    // would. The queries are logged either way: which ones a head unit asks,
+    // and what it is answered, tell how it decides about the driving lock.
+    if (action == QLatin1String("GetApplicationCertificateInfo")) {
+        const QString cert = QString::fromUtf8(config.appCertificate).trimmed();
+        logStep(QStringLiteral("cert"), QStringLiteral("the car asked for the certificate info of application %1; answered %2")
+                    .arg(soap.argument(QStringLiteral("AppID"), QStringLiteral("?")),
+                         cert.isEmpty() ? QStringLiteral("none")
+                                        : QStringLiteral("the configured certificate (%1 bytes)").arg(cert.toUtf8().size())));
+        return answer({ { QStringLiteral("AppCertification"), cert } });
+    }
+    if (action == QLatin1String("GetCertifiedApplicationsList")) {
+        const QString list = config.claimCertified ? appIdList(advertisedApps(device, profile, apps)) : QString();
+        logStep(QStringLiteral("cert"),
+                QStringLiteral("the car asked for the certified applications list; answered %1")
+                    .arg(list.isEmpty() ? QStringLiteral("empty") : list));
+        return answer({ { QStringLiteral("CertifiedAppList"), list } });
+    }
+    if (action == QLatin1String("GetAppCertificationStatus")) {
+        const QString id = soap.argument(QStringLiteral("AppID"));
+        const bool certified = config.claimCertified;
+        logStep(QStringLiteral("cert"),
+                QStringLiteral("the car asked whether %1 is certified; answered %2%3")
+                    .arg(id.isEmpty() ? QStringLiteral("(no id)") : id,
+                         certified ? QStringLiteral("true") : QStringLiteral("false"),
+                         certified ? QStringLiteral(" (claimCertified: the phone has no CCC certificate)")
+                                   : QString()));
+        return answer({ { QStringLiteral("AppCertified"), certified ? QStringLiteral("true") : QStringLiteral("false") } });
+    }
     if (action == QLatin1String("SetAllowedApplicationsList")) {
         logStep(QStringLiteral("allowed"),
                 QStringLiteral("the car allows these applications: parked \"%1\", driving \"%2\"")

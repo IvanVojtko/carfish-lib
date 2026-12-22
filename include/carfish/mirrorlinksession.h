@@ -76,6 +76,26 @@ public:
         // mirrorlink::kAppFirstCustom.
         QVector<mirrorlink::App> apps;
 
+        // Report the applications as CCC-certified: the certified trust level
+        // (mirrorlink::kTrustCertified) in the application list and the VNC
+        // context, and "true" to the car's certification queries. The phone
+        // has no CCC certificate and cannot get one (the CCC has wound down);
+        // this changes only what the phone says about itself, and a head unit
+        // that reads the self-reported state then shows the picture while
+        // driving. That lock is a distraction-safety feature: lifting it is
+        // the driver's decision about their own car. Off by default. Device
+        // attestation and the signed application list stay as they are:
+        // neither can be passed without a CCC key, and the session keeps
+        // answering attestation truthfully.
+        bool claimCertified = false;
+
+        // The answer to the car's GetApplicationCertificateInfo, sent as it
+        // is (the SOAP layer escapes it once); empty = no certificate, the
+        // default. For a head unit on a test bench that was set up to trust
+        // a certificate of the operator's own: a unit that checks the CCC's
+        // signature rejects any other. Applies to every application.
+        QByteArray appCertificate;
+
         // The size of the picture. 800 x 480 is what every head unit takes.
         QSize framebufferSize = QSize(800, 480);
         // More than 1 offers the car multi-touch (touchPoint()); head units

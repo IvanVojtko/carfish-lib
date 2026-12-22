@@ -376,6 +376,47 @@ private slots:
         QVERIFY(session.descriptionUrl().contains(QString::number(session.httpPort())));
     }
 
+    // Config::claimCertified reports the applications as certified; without
+    // it the phone says what it is: uncertified.
+    void claimCertified()
+    {
+        MirrorLinkSession::Config c = loopbackConfig();
+        c.claimCertified = true;
+        MirrorLinkSession session(c, new TestScreen);
+        QString error;
+        QVERIFY2(session.start(&error), qPrintable(error));
+        const quint16 port = session.httpPort();
+
+        QCOMPARE(soap(port, kAppServer, "GetAppCertificationStatus", "<AppID>0x2</AppID>").argument("AppCertified"),
+                 QStringLiteral("true"));
+        QVERIFY(!soap(port, kAppServer, "GetCertifiedApplicationsList", "").argument("CertifiedAppList").isEmpty());
+        const QString listing = soap(port, kAppServer, "GetApplicationList", "").argument("AppListing");
+        QVERIFY2(listing.contains(QStringLiteral("<trustLevel>0x00a0</trustLevel>")), qPrintable(listing));
+        // no certificate configured: none is sent
+        QVERIFY(soap(port, kAppServer, "GetApplicationCertificateInfo", "<AppID>0x2</AppID>")
+                    .argument("AppCertification").isEmpty());
+        session.shutdown();
+
+        // A certificate of the operator's own goes out as it is, escaped once.
+        MirrorLinkSession::Config withCert = loopbackConfig();
+        withCert.appCertificate = "-----BEGIN CERTIFICATE-----\nMIIB<&>\n-----END CERTIFICATE-----\n";
+        MirrorLinkSession certSession(withCert, new TestScreen);
+        QVERIFY2(certSession.start(&error), qPrintable(error));
+        QCOMPARE(soap(certSession.httpPort(), kAppServer, "GetApplicationCertificateInfo", "<AppID>0x2</AppID>")
+                     .argument("AppCertification"),
+                 QStringLiteral("-----BEGIN CERTIFICATE-----\nMIIB<&>\n-----END CERTIFICATE-----"));
+        certSession.shutdown();
+
+        // The default: uncertified, and the list says so.
+        MirrorLinkSession other(loopbackConfig(), new TestScreen);
+        QVERIFY(other.start(&error));
+        QCOMPARE(soap(other.httpPort(), kAppServer, "GetAppCertificationStatus", "<AppID>0x2</AppID>").argument("AppCertified"),
+                 QStringLiteral("false"));
+        QVERIFY(soap(other.httpPort(), kAppServer, "GetApplicationList", "").argument("AppListing")
+                    .contains(QStringLiteral("<trustLevel>0x0080</trustLevel>")));
+        other.shutdown();
+    }
+
     // The whole sequence, as one car does it.
     void carSession()
     {
