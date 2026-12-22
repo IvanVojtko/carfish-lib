@@ -386,6 +386,26 @@ private:
     int m_nextSessionId = 1;
     int m_droppedFrames = 0;
     bool m_keyFramePending = false;
+    // Video flow control (sendVideoFrame()): frames the head unit has no room
+    // for yet, oldest first, sent as its acks come.
+    struct QueuedFrame {
+        QByteArray au;
+        bool keyFrame;
+    };
+    QVector<QueuedFrame> m_videoQueue;
+    bool m_videoBusy = false;          // VideoStream::setHeadUnitBusy() as last told
+    QVector<qint64> m_videoSentMs;     // when each unacked frame went out, oldest first
+    void sendQueuedVideo(ChannelInfo &ch);
+    void noteVideoSent(const ChannelInfo &ch);
+    void setVideoBusy(bool busy);
+    void resetVideoFlow();
+    // Per stats interval: how long the head unit took to ack a frame, the
+    // largest key frame, and how many frames had to wait for room.
+    qint64 m_videoAckSumMs = 0;
+    int m_videoAckCount = 0;
+    qint64 m_videoAckMaxMs = 0;
+    int m_videoKeyMaxBytes = 0;
+    int m_videoQueued = 0;
 
     // Periodic health line in the durable log while running, so a session the
     // car drops shows what stopped first (its acks, its reads, our frames...).

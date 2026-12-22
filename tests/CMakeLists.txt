@@ -42,6 +42,13 @@ target_link_libraries(test_session_audio carfish::lib PkgConfig::CARFISHLIB_DEPS
 set_target_properties(test_session_audio PROPERTIES AUTOMOC ON)
 add_test(NAME session_audio COMMAND test_session_audio)
 
+# Video flow control: frames wait for the head unit's acks instead of being dropped.
+add_executable(test_session_video test_session_video.cpp scriptedheadunit.h)
+target_include_directories(test_session_video PRIVATE ${CARFISHLIB_PROTO_GEN})
+target_link_libraries(test_session_video carfish::lib PkgConfig::CARFISHLIB_DEPS Qt5::Test)
+set_target_properties(test_session_video PROPERTIES AUTOMOC ON)
+add_test(NAME session_video COMMAND test_session_video)
+
 # MirrorLink: the wire helpers, and a session against a scripted car on the
 # loopback interface (test_mirrorlink_session.cpp).
 foreach(name mirrorlink_vnc mirrorlink_upnp mirrorlink_session)

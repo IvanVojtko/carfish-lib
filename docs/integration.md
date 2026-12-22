@@ -55,6 +55,8 @@ public:
     }
     void stop() override { m_encoder.stop(); m_renderer.stop(); }
     void requestKeyFrame() override { m_encoder.forceIdr(); }
+    // The car has no room for another frame: render nothing new until false.
+    void setHeadUnitBusy(bool busy) override { m_renderer.setPaused(busy); }
     // from the encoder:
     //   emit codecConfig(spsPps);                  once, SPS+PPS, Annex-B
     //   emit frame(accessUnit, timestampUs, isIdr); every access unit, Annex-B
@@ -62,9 +64,12 @@ public:
 ```
 
 Requirements: H.264 **Constrained Baseline**, Annex-B with start codes, SPS and
-PPS sent once through `codecConfig()` before the first frame. After the session
-drops frames (the car is behind on acknowledgements) it calls
-`requestKeyFrame()` and discards non-IDR frames until one arrives. Head units
+PPS sent once through `codecConfig()` before the first frame. While the car
+holds all the unacknowledged frames it takes, the session calls
+`setHeadUnitBusy(true)`; frames still coming out of the encoder wait in order
+for its acks. A stream that keeps encoding anyway fills that queue, and past 8
+frames the session drops them, calls `requestKeyFrame()` and discards non-IDR
+frames until one arrives. Head units
 accept fewer frames than announced; Carfish renders 30 fps even when 60 is
 offered. On a phone, the projected UI is typically a separate scene rendered
 offscreen (Carfish: `QQuickRenderControl` → openh264), because the compositor

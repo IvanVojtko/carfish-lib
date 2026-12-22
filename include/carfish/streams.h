@@ -31,9 +31,15 @@ struct VideoFormat {
 // encodes it as H.264 Constrained Baseline, Annex-B.
 //
 // Emit codecConfig() once with the SPS+PPS NAL units (Annex-B, start codes
-// included) before the first frame, then frame() for every access unit. The
-// session drops frames while the head unit has too many unacknowledged ones
-// and then calls requestKeyFrame(); the next frame() should be an IDR.
+// included) before the first frame, then frame() for every access unit.
+//
+// Flow control: the head unit takes only a few unacknowledged frames. While
+// it holds all it takes, the session calls setHeadUnitBusy(true): make no new
+// frames until setHeadUnitBusy(false). What the encoder already has inside
+// still goes to frame(), and the session queues it and sends it in order as
+// acks come. Only when that queue grows past a few frames (a stream that
+// keeps encoding) does the session drop frames; it then calls
+// requestKeyFrame(), waits for the next IDR and sends that.
 class VideoStream : public QObject
 {
     Q_OBJECT
@@ -47,6 +53,10 @@ public:
     // The head unit changed contentRect/contentInsets of the running stream
     // (size and fps stay the same): lay the UI out again. Optional.
     virtual void updateLayout(const VideoFormat &format) { Q_UNUSED(format) }
+    // See above. Every start() begins not busy. Optional, but a stream that
+    // goes on encoding loses frames to the queue limit, and each loss costs a
+    // key frame.
+    virtual void setHeadUnitBusy(bool busy) { Q_UNUSED(busy) }
 
 signals:
     void codecConfig(const QByteArray &spsPps);

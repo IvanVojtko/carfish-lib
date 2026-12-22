@@ -43,9 +43,14 @@ ph ◄──────── ACK{session_id, n} ──────────
   doubled at 60 fps. Passed as `VideoFormat::bitrateKbps`.
 * **Timestamps**: a monotonic clock in µs.
 * **Flow control** (HU < 6.0): at most `max_unacked` frames in flight; each ACK
-  returns `count`. When the window is full the frame is dropped, the session
-  asks the encoder for an IDR and skips frames until it arrives (the stock
-  phone waits up to 300 ms, then drops). HU ≥ 6.0 is ackless.
+  returns `count`. When the window is full the frame waits and goes out, in
+  order, as ACKs come (the stock phone waits up to 300 ms before it drops);
+  meanwhile the stream is told to make no new frames
+  (`VideoStream::setHeadUnitBusy`). A queue past 8 frames is dropped: the
+  session asks the encoder for an IDR and skips frames until it arrives. Older
+  head units take 2 frames and can need over 100 ms to ack a key frame
+  (Skoda MIB Einstieg over WiFi); dropping at once there sent nothing but key
+  frames, 2 to 6 a second. HU ≥ 6.0 is ackless.
 * **Focus modes**: 1 PROJECTED, 2 NATIVE (the car shows its own UI — stop
   encoding), 3 NATIVE_TRANSIENT, 4 PROJECTED_NO_INPUT_FOCUS.
 

@@ -327,6 +327,19 @@ void Session::logStats()
         s += QStringLiteral(" (%1/%2 waiting%3)").arg(ch.unacked).arg(ch.maxUnacked)
                  .arg(!ch.started ? QStringLiteral(", stopped")
                       : (video && !ch.focused) ? QStringLiteral(", not shown") : QString());
+        if (video) {
+            // How fast the car takes our frames: what decides the frame rate
+            // it gets when it takes only a few at a time.
+            if (m_videoAckCount)
+                s += QStringLiteral(", acked in %1 ms avg/%2 max")
+                         .arg(m_videoAckSumMs / m_videoAckCount).arg(m_videoAckMaxMs);
+            if (m_videoKeyMaxBytes)
+                s += QStringLiteral(", key frames up to %1 KB").arg((m_videoKeyMaxBytes + 1023) / 1024);
+            if (m_videoQueued)
+                s += QStringLiteral(", %1 waited for room").arg(m_videoQueued);
+            m_videoAckSumMs = m_videoAckMaxMs = 0;
+            m_videoAckCount = m_videoKeyMaxBytes = m_videoQueued = 0;
+        }
         ch.txFrames = ch.acks = ch.drops = 0;
         return s;
     };
@@ -1032,6 +1045,16 @@ void Session::onChannel(ChannelInfo &ch, quint8 channel, const Message &msg)
             parse(ack, body);
             ch.unacked = qMax(0, ch.unacked - int(qMax(1u, ack.ack())));
             ch.acks += int(qMax(1u, ack.ack()));
+            if (ch.kind == Kind::Video && channel == m_videoChannel) {
+                const qint64 nowMs = qint64(monotonicUs() / 1000);
+                for (quint32 i = 0; i < qMax(1u, ack.ack()) && !m_videoSentMs.isEmpty(); ++i) {
+                    const qint64 took = nowMs - m_videoSentMs.takeFirst();
+                    m_videoAckSumMs += took;
+                    m_videoAckMaxMs = qMax(m_videoAckMaxMs, took);
+                    ++m_videoAckCount;
+                }
+                sendQueuedVideo(ch);
+            }
             if (ch.kind == Kind::MediaAudio) {
                 m_audioLastAckMs = qint64(monotonicUs() / 1000);
                 m_audioSentSinceAck = 0;
@@ -1547,7 +1570,9 @@ void Session::applyVideoFocus(ChannelInfo &ch, quint8 channel, int mode)
             // Same stream: resend the parameter sets, as at connection.
             sendMedia(channel, MEDIA_CODEC_CONFIG, 0, m_videoCodecConfig, false);
         }
-        // The head unit's decoder needs an IDR to show anything.
+        // The head unit's decoder needs an IDR to show anything: what still
+        // waits to go out is of no use to it.
+        m_videoQueue.clear();
         m_keyFramePending = true;
         m_video->requestKeyFrame();
         if (!wasFocused)
@@ -1563,6 +1588,7 @@ void Session::applyVideoFocus(ChannelInfo &ch, quint8 channel, int mode)
     } else {
         // Transient native (a brief overlay): keep the stream, stop feeding it.
         ch.focused = false;
+        resetVideoFlow();
     }
 }
 
@@ -1670,6 +1696,8 @@ void Session::startVideo(ChannelInfo &ch, quint8 channel)
     }
     ch.sessionId = m_nextSessionId++ & 0xff;
     ch.unacked = 0;
+    m_videoSentMs.clear();
+    resetVideoFlow();
     MediaStart start;
     start.set_session_id(ch.sessionId);
     start.set_configuration_index(uint32_t(ch.configIndex));
@@ -1685,6 +1713,7 @@ void Session::startVideo(ChannelInfo &ch, quint8 channel)
 
 void Session::stopVideo()
 {
+    resetVideoFlow();
     m_video->stop();
     m_videoCodecConfig.clear();
     if (m_videoChannel >= 0) {
@@ -1706,6 +1735,11 @@ void Session::sendVideoConfig(const QByteArray &spsPps)
     sendMedia(quint8(m_videoChannel), MEDIA_CODEC_CONFIG, 0, spsPps, false);
 }
 
+// Frames that may wait for the head unit to make room before the session
+// drops them. A stream that stops encoding when told (setHeadUnitBusy()) has
+// only what is inside its encoder to hand over, a frame or two.
+static constexpr int kVideoQueueMax = 8;
+
 void Session::sendVideoFrame(const QByteArray &au, quint64, bool keyFrame)
 {
     if (m_videoChannel < 0)
@@ -1717,19 +1751,76 @@ void Session::sendVideoFrame(const QByteArray &au, quint64, bool keyFrame)
         return;
     if (m_keyFramePending && !keyFrame)
         return; // after a drop, wait for the next IDR
-    if (ch.unacked >= ch.maxUnacked) {
-        // The phone app waits up to 300 ms, then drops. With a live encoder
-        // a drop breaks the reference chain, so ask for a fresh IDR.
-        ++m_droppedFrames;
-        ++ch.drops;
-        m_keyFramePending = true;
-        m_video->requestKeyFrame();
-        return;
+    if (keyFrame) {
+        m_videoKeyMaxBytes = qMax(m_videoKeyMaxBytes, au.size());
+        // Nothing before a key frame is needed to show what comes after it.
+        m_videoQueue.clear();
     }
     m_keyFramePending = false;
-    ++ch.unacked;
-    ++ch.txFrames;
-    sendMedia(quint8(m_videoChannel), MEDIA_DATA, monotonicUs(), au, true);
+    if (m_videoQueue.isEmpty() && ch.unacked < ch.maxUnacked) {
+        ++ch.unacked;
+        ++ch.txFrames;
+        noteVideoSent(ch);
+        sendMedia(quint8(m_videoChannel), MEDIA_DATA, monotonicUs(), au, true);
+    } else if (m_videoQueue.size() < kVideoQueueMax) {
+        // No room in the car: the frame waits for its acks, in order. A
+        // dropped frame would break the chain of frames each built on the
+        // one before, and getting a key frame can take the encoder a while
+        // (the phone's hardware encoder is started anew for one, at most
+        // once a second): a car slow to ack a large key frame got 2 frames
+        // a second that way.
+        m_videoQueue.append(QueuedFrame{au, keyFrame});
+        ++m_videoQueued;
+    } else {
+        // Far behind: drop what waits and start again from a key frame.
+        m_droppedFrames += m_videoQueue.size() + 1;
+        ch.drops += m_videoQueue.size() + 1;
+        m_videoQueue.clear();
+        m_keyFramePending = true;
+        m_video->requestKeyFrame();
+    }
+    setVideoBusy(ch.unacked >= ch.maxUnacked);
+}
+
+// For the ack times in the stats. A head unit from protocol 6 on acks
+// nothing (its window is unlimited): nothing to time, and nothing kept.
+void Session::noteVideoSent(const ChannelInfo &ch)
+{
+    if (ch.maxUnacked <= 64)
+        m_videoSentMs.append(qint64(monotonicUs() / 1000));
+}
+
+// After an ack: what waits goes out while the head unit has room.
+void Session::sendQueuedVideo(ChannelInfo &ch)
+{
+    if (!ch.started || !ch.focused) {
+        resetVideoFlow();
+        return;
+    }
+    while (!m_videoQueue.isEmpty() && ch.unacked < ch.maxUnacked) {
+        const QueuedFrame f = m_videoQueue.takeFirst();
+        ++ch.unacked;
+        ++ch.txFrames;
+        noteVideoSent(ch);
+        sendMedia(quint8(m_videoChannel), MEDIA_DATA, monotonicUs(), f.au, true);
+    }
+    setVideoBusy(ch.unacked >= ch.maxUnacked);
+}
+
+void Session::setVideoBusy(bool busy)
+{
+    if (busy == m_videoBusy)
+        return;
+    m_videoBusy = busy;
+    m_video->setHeadUnitBusy(busy);
+}
+
+// Nothing waits, and the stream may draw again (a new stream, or one the
+// head unit doesn't show for now). Acks still to come keep counting.
+void Session::resetVideoFlow()
+{
+    m_videoQueue.clear();
+    setVideoBusy(false);
 }
 
 void Session::onAudioFocus(const QByteArray &body)
