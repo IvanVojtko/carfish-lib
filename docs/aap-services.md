@@ -78,7 +78,12 @@ VOICE_ASSIST and 84 SEARCH):
 1. phone: MICROPHONE_REQUEST `{open=true, anc=false, ec=false, max_unacked=2}` (no SETUP);
 2. HU: MICROPHONE_RESPONSE `{status, session}` → `microphoneStarted(rate, channels)`;
 3. HU: DATA `[ts][PCM]`, typically 16 kHz mono → `microphoneData()`; the phone ACKs each `{session, 1}`;
-4. phone: MICROPHONE_REQUEST `{open=false}` → `microphoneStopped()`.
+4. phone: MICROPHONE_REQUEST `{open=false}` → `microphoneStopped()`: on the next
+   press of the voice button, or after `Config::microphoneMaxMs` (30 s).
+
+An application that makes no use of the sound should set
+`Config::voiceKeyOpensMicrophone = false`: the voice button then only gives
+`voiceRequested(true)` and the car's microphone stays closed.
 
 ## Input (car → phone)
 

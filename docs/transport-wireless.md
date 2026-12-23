@@ -100,6 +100,13 @@ What real head units taught us:
   phone joins its WiFi, since the access point may still be coming up); ping
   responses do not count as progress. Failures are retried with backoff;
   `retrySoon()` re-arms the bring-up after a session ends.
+* **A car that vanishes.** One that drives off or loses power closes nothing,
+  and a quiet AAP session is no sign of it (a Honda said nothing for 85 s).
+  `TcpTransport` leaves it to TCP: keepalive probes when nothing is sent, and
+  `TCP_USER_TIMEOUT` for what is sent and never acknowledged. After 15 s
+  (`setDeadPeerTimeout()`) it reports `disconnected()`; the kernel's own limit
+  is about 15 minutes. No AAP pings are sent for this: no head unit in our logs
+  has ever been asked to answer one.
 
 ## The car's access point has no internet
 

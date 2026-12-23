@@ -1,9 +1,10 @@
 #include "carfish/mirrorlinkgadgetclient.h"
 
 #include <QDBusConnection>
-#include <QDBusInterface>
+#include <QDBusError>
 #include <QDBusMessage>
 #include <QDBusPendingCall>
+#include <QDBusPendingCallWatcher>
 
 namespace carfish {
 
@@ -34,8 +35,22 @@ void MirrorLinkGadgetClient::start()
     if (m_started)
         return;
     m_started = true;
-    QDBusInterface gadget(m_service, kPath, kIface, QDBusConnection::systemBus());
-    gadget.asyncCall(QStringLiteral("Start"));
+    // By message: a QDBusInterface asks the helper to describe itself first,
+    // and blocks until it does.
+    const QDBusPendingCall call = QDBusConnection::systemBus().asyncCall(
+        QDBusMessage::createMethodCall(m_service, kPath, kIface, QStringLiteral("Start")));
+    auto *w = new QDBusPendingCallWatcher(call, this);
+    connect(w, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *w) {
+        w->deleteLater();
+        if (!w->isError() || !m_started)
+            return;
+        // Slow is not refused: its signals tell how it went.
+        if (w->error().type() == QDBusError::NoReply || w->error().type() == QDBusError::Timeout)
+            return;
+        m_started = false; // nothing of ours runs there, so nothing to stop
+        emit failed(QStringLiteral("USB helper unavailable: %1 — is the helper service (%2) running?")
+                        .arg(w->error().message(), m_service));
+    });
 }
 
 void MirrorLinkGadgetClient::stop()
@@ -43,8 +58,8 @@ void MirrorLinkGadgetClient::stop()
     if (!m_started)
         return;
     m_started = false;
-    QDBusInterface gadget(m_service, kPath, kIface, QDBusConnection::systemBus());
-    gadget.asyncCall(QStringLiteral("Stop"));
+    QDBusConnection::systemBus().asyncCall(
+        QDBusMessage::createMethodCall(m_service, kPath, kIface, QStringLiteral("Stop")));
 }
 
 } // namespace carfish

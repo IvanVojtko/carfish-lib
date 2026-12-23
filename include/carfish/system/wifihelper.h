@@ -1,11 +1,14 @@
 #pragma once
 
 #include <QDBusAbstractAdaptor>
+#include <QDBusConnection>
 #include <QDBusVariant>
 #include <QObject>
 #include <QString>
 #include <QTimer>
 #include <QVariant>
+
+class QDBusMessage;
 
 namespace carfish {
 
@@ -86,11 +89,11 @@ class WifiHelperAdaptor : public QDBusAbstractAdaptor
     Q_OBJECT
     Q_CLASSINFO("D-Bus Interface", "org.carfish.Helper1")
 public:
-    explicit WifiHelperAdaptor(WifiHelper *helper);
+    explicit WifiHelperAdaptor(WifiHelper *helper, const QDBusConnection &bus = QDBusConnection::systemBus());
 
 public slots:
-    void Join(const QString &ssid, const QString &passphrase, const QString &bssid);
-    void Release();
+    void Join(const QString &ssid, const QString &passphrase, const QString &bssid, const QDBusMessage &message);
+    void Release(const QDBusMessage &message);
 
 signals:
     void Joined(const QString &localAddress);
@@ -99,6 +102,7 @@ signals:
 
 private:
     WifiHelper *m_helper;
+    QDBusConnection m_bus;
 };
 
 } // namespace carfish

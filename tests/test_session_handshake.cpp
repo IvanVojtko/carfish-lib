@@ -20,8 +20,8 @@ private slots:
     {
         // A throwaway identity for both ends of the TLS handshake.
         QVERIFY(m_dir.isValid());
-        m_cert = m_dir.filePath(QStringLiteral("cert.pem"));
-        m_key = m_dir.filePath(QStringLiteral("key.pem"));
+        m_cert = m_dir.path() + QStringLiteral("/cert.pem"); // filePath() is Qt 5.9: Sailfish has 5.6
+        m_key = m_dir.path() + QStringLiteral("/key.pem");
         QProcess openssl;
         openssl.start(QStringLiteral("openssl"),
                       QStringList{QStringLiteral("req"), QStringLiteral("-x509"), QStringLiteral("-newkey"),

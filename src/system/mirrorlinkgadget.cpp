@@ -945,6 +945,7 @@ void MirrorLinkGadget::stop()
 MirrorLinkGadgetAdaptor::MirrorLinkGadgetAdaptor(MirrorLinkGadget *gadget, const QDBusConnection &bus)
     : QDBusAbstractAdaptor(gadget)
     , m_gadget(gadget)
+    , m_bus(bus)
     , m_client(newClientWatch(bus, this))
 {
     connect(m_client, &QDBusServiceWatcher::serviceUnregistered, this, [this](const QString &name) {
@@ -966,6 +967,16 @@ MirrorLinkGadgetAdaptor::MirrorLinkGadgetAdaptor(MirrorLinkGadget *gadget, const
 
 void MirrorLinkGadgetAdaptor::Start(const QDBusMessage &message)
 {
+    if (!callerAllowed(m_bus, message))
+        return;
+    // The running session stays with the client that started it: following a
+    // second one instead ended the session when that one left.
+    if (m_gadget->running() && watchesOther(m_client, message)) {
+        emit m_gadget->log(QStringLiteral("usb: %1 asked for a MirrorLink session, but one is already running for another "
+                                 "application").arg(message.service()));
+        refuse(m_bus, message, QStringLiteral("the phone's USB is in use by another application"));
+        return;
+    }
     if (!watchClient(m_client, message)) {
         emit m_gadget->log(QStringLiteral("usb: not starting MirrorLink: the application that asked for it (%1) "
                                           "has left already").arg(message.service()));
@@ -974,8 +985,10 @@ void MirrorLinkGadgetAdaptor::Start(const QDBusMessage &message)
     m_gadget->start();
 }
 
-void MirrorLinkGadgetAdaptor::Stop()
+void MirrorLinkGadgetAdaptor::Stop(const QDBusMessage &message)
 {
+    if (!callerAllowed(m_bus, message))
+        return;
     unwatchClient(m_client);
     m_gadget->stop();
 }

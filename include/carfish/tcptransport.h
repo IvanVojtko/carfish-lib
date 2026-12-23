@@ -22,6 +22,13 @@ public:
     static TcpTransport *client(const QString &host, quint16 port, QObject *parent = nullptr);
     static TcpTransport *server(quint16 port, QObject *parent = nullptr);
 
+    // Report disconnected() when the head unit's TCP stack has acknowledged
+    // nothing for this long (it drove off, lost power, its WiFi went down);
+    // 0 = leave it to the kernel, about 15 minutes. Set it before start().
+    // A kernel before 5.1 can take up to twice as long when the phone's own
+    // side of the link is down.
+    void setDeadPeerTimeout(int ms) { m_deadPeerMs = ms; }
+
     void start() override;
     void stop() override;
     void write(const QByteArray &data) override;
@@ -30,6 +37,8 @@ public:
 private:
     explicit TcpTransport(QObject *parent);
     void adopt(QTcpSocket *socket);
+    void drop(const QString &why);
+    void tuneSocket();                 // options of the connected socket
     void tryConnect();                 // client: one connect attempt (with retry)
     void retryConnect(const QString &why);
 
@@ -39,6 +48,7 @@ private:
     QPointer<QTcpServer> m_server;
     QPointer<QTcpSocket> m_socket;
     bool m_live = false;               // the connect succeeded; errors now end the session
+    int m_deadPeerMs = 15000;
     int m_connectAttempts = 0;
     QTimer m_connectTimer;             // per-attempt connect timeout
     QTimer m_retryTimer;               // backoff between connect attempts

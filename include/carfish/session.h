@@ -62,6 +62,13 @@ public:
         // nothing for this long before the channels are open (0 = wait for
         // ever). A healthy head unit takes well under a second per step.
         int handshakeTimeoutMs = 15000;
+        // The car's voice button opens and closes its microphone. Off: the
+        // button only gives voiceRequested(true). Turn it off unless the
+        // application does something with microphoneData().
+        bool voiceKeyOpensMicrophone = true;
+        // The microphone is closed again after this long, whatever the voice
+        // button does (0 = never): nobody wants a forgotten one in the cabin.
+        int microphoneMaxMs = 30000;
     };
 
     enum TouchAction { TouchDown, TouchUp, TouchMove };
@@ -319,6 +326,7 @@ private:
     Framer m_framer;
     Cryptor m_cryptor;
     Phase m_phase = Phase::WaitVersion;
+    bool m_failing = false; // inside fail(): a message it sends may fail in turn
     // Protocol < 1.6: older head units get Gearhead's exact handshake.
     bool legacyHeadUnit() const { return m_huMajor < 1 || (m_huMajor == 1 && m_huMinor < 6); }
     int m_restarts = 0;          // head-unit-initiated handshake restarts
@@ -382,6 +390,7 @@ private:
     bool m_forecastLogged = false;     // "why no forecast" logged once
     bool m_forecastSentLogged = false; // "sending forecast" logged once
     bool m_micOn = false;          // microphone requested from the head unit
+    QTimer m_micLimit;             // Config::microphoneMaxMs
     bool m_micStreaming = false;   // microphoneStarted() emitted, not yet stopped
     int m_nextSessionId = 1;
     int m_droppedFrames = 0;

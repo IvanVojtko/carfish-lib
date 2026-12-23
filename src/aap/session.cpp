@@ -289,6 +289,14 @@ Session::Session(Transport *transport, const Config &config, VideoStream *video,
         fail(tr("head unit went quiet during %1 (nothing for %2 s)")
                  .arg(step).arg(m_config.handshakeTimeoutMs / 1000.0, 0, 'g', 3));
     });
+    m_micLimit.setSingleShot(true);
+    connect(&m_micLimit, &QTimer::timeout, this, [this] {
+        if (!m_micOn || m_phase != Phase::Running)
+            return;
+        log(tr("microphone open for %1 s: closing it").arg(m_config.microphoneMaxMs / 1000));
+        requestMicrophone(false);
+        emit voiceRequested(false);
+    });
     connect(m_transport, &Transport::disconnected, this, [this](const QString &reason) {
         m_peerHungUp = true;
         fail(tr("transport closed: %1").arg(reason));
@@ -418,8 +426,13 @@ void Session::log(const QString &line)
 
 void Session::fail(const QString &reason)
 {
-    if (m_phase == Phase::Closed)
+    // Ending the session stops the streams, which says MEDIA_STOP to the head
+    // unit. When that can't be sent either (TLS broken by an undecryptable
+    // frame), send() fails in turn: without this the two called each other
+    // until the stack ran out.
+    if (m_phase == Phase::Closed || m_failing)
         return;
+    m_failing = true;
     log(QStringLiteral("session failed: ") + reason);
     if (m_phase == Phase::Running && !m_trace.isEmpty()) {
         const qint64 now = qint64(monotonicUs() / 1000);
@@ -438,6 +451,7 @@ void Session::fail(const QString &reason)
     const bool certRefused = m_authRefused || m_certAlert || hungUp;
     stopMedia();
     m_phase = Phase::Closed;
+    m_failing = false;
     if (certRefused) {
         log(hungUp && !m_authRefused && !m_certAlert
                 ? tr("the head unit hung up during the TLS handshake: it most likely refused the phone certificate")
@@ -2463,6 +2477,15 @@ void Session::dispatchKey(quint32 keycode, bool down, bool longpress)
     switch (keycode) {
     case 231: // VOICE_ASSIST -> push-to-talk: toggle the microphone
     case 84:  // SEARCH (some wheels map voice here)
+        // A long press comes as a second "down" while the button is held:
+        // it must not close what the first one opened.
+        if (longpress && m_micOn)
+            return;
+        if (!m_config.voiceKeyOpensMicrophone) {
+            log(tr("voice button (the microphone stays closed)"));
+            emit voiceRequested(true);
+            return;
+        }
         requestMicrophone(!m_micOn);
         emit voiceRequested(m_micOn);
         log(tr("voice button -> microphone %1").arg(m_micOn ? "on" : "off"));
@@ -2531,6 +2554,10 @@ void Session::requestMicrophone(bool on)
     req.set_max_unacked(2);
     send(quint8(m_micChannel), MEDIA_MICROPHONE_REQUEST, req.SerializeAsString());
     m_micOn = on;
+    if (on && m_config.microphoneMaxMs > 0)
+        m_micLimit.start(m_config.microphoneMaxMs);
+    else
+        m_micLimit.stop();
     if (!on)
         endMicrophone();
 }

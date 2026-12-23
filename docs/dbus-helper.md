@@ -65,9 +65,21 @@ the other fails with "the phone's USB is in use for …". See
 A session of either belongs to the client that called `Start()`: when that
 client leaves the bus without calling `Stop()` (it crashed or was killed), the
 helper stops the session and restores the normal USB. A one-shot caller such
-as `dbus-send` therefore cannot hold a session open. Both adaptors take the
+as `dbus-send` therefore cannot hold a session open. `Start()` from another
+client while a session runs is refused. All adaptors take the
 bus they are exported on as their second constructor argument (the system bus
 by default).
+
+### Who may call
+
+The bus policy decides which users get through, and on a phone where every
+application runs as the same user that is not enough. `setCallerCheck()`
+(`carfish/system/callercheck.h`) installs a function that is asked before every
+method call on the three interfaces; a refused caller gets
+`org.freedesktop.DBus.Error.AccessDenied` and nothing happens. Carfish's check
+(`app/helper/callercheck.cpp`) lets in root and processes of the device user
+that run `/usr/bin/carfish`, directly or through the app launcher's booster.
+Without a check everybody the policy admits may call.
 
 ## A helper in 30 lines
 
@@ -114,14 +126,20 @@ example. You need:
 <busconfig>
     <policy user="root">
         <allow own="org.carfish.Helper"/>
+        <allow send_destination="org.carfish.Helper"/>
         <allow send_destination="net.connman"/>
     </policy>
-    <policy context="default">
+    <policy user="defaultuser">
         <allow send_destination="org.carfish.Helper"/>
+    </policy>
+    <policy context="default">
         <allow receive_sender="org.carfish.Helper"/>
     </policy>
 </busconfig>
 ```
+
+Do not allow calls in the `default` policy: that lets every local user drive
+a root service.
 
 **systemd unit** — `/usr/lib/systemd/system/<name>.service` (systemd reads
 `/usr/lib`):
@@ -141,6 +159,11 @@ RestartSec=2
 [Install]
 WantedBy=multi-user.target
 ```
+
+Leave out the sandboxing options that give the service a mount namespace of
+its own (`PrivateTmp=`, `ProtectSystem=`, `PrivateDevices=`, …): the FunctionFS
+mount made for Android Auto would then not be visible to the application. A
+helper that needs scratch space should make a private directory under `/run`.
 
 **D-Bus activation** (optional) — `/usr/share/dbus-1/system-services/org.carfish.Helper.service`
 with `Name=`, `Exec=`, `User=root`, `SystemdService=`.
@@ -163,5 +186,5 @@ devices udev reads `/lib/udev/rules.d`, not `/usr/lib/udev/rules.d`.)
   application itself.
 
 Keeping these in a tiny service with a few fixed jobs (and no generic "run
-command") limits what the privilege can be used for. See
-[security.md](security.md) for the open caller-check item.
+command") limits what the privilege can be used for. See also
+[security.md](security.md).

@@ -157,10 +157,14 @@ contributions: nothing fake is shipped, enabled, or default-on.
 The privileged helper ([dbus-helper.md](dbus-helper.md)) exposes a few fixed
 jobs on the system bus: joining the car's WiFi (plus routing), switching the USB
 gadget to an Android Auto accessory, and switching it to MirrorLink's network
-(with its address and DHCP server). It runs no commands supplied by callers. It does **not** currently
-check who calls it: any local process allowed by the D-Bus policy can ask it to
-join a WiFi network or switch the gadget. On a single-user phone that is
-acceptable; restricting callers is planned ([#44](https://github.com/IvanVojtko/carfish-lib/issues/44)).
+(with its address and DHCP server). It runs no commands supplied by callers.
+
+Who may call it is up to the application's packaging: the D-Bus policy should
+admit only root and the device user, and `setCallerCheck()` lets the helper
+look at the calling process too. The library installs no check of its own.
+Checking the caller's executable, as Carfish does, keeps other applications
+out, but it is a hurdle rather than a boundary: a process of the same user can
+make that executable run code of its own (`LD_PRELOAD`, a debugger).
 
 ## Logs and privacy
 
