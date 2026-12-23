@@ -39,6 +39,14 @@ the extension messages, touch and keys, blocking, goodbye, reconnects and
 misbehaving clients. `tests/test_dhcp.cpp` covers the DHCP server of the USB
 network and the FunctionFS descriptors.
 
+`tests/test_session_guidance.cpp` runs a whole `Session` against
+`tests/headunit.h`, a scripted head unit in C++ (loopback transport, the HU side
+of TLS, configurable services and audio-focus answers; needs the `openssl`
+tool for a throwaway certificate). It covers media focus transitions, focus
+release at shutdown, the navigation voice's silence gate, lead, backlog limit
+and flow control, and the Ford SYNC LOSS answer. Reuse the harness for other
+session tests.
+
 ## Head-unit simulators
 
 Both need Python 3 with `protobuf` and `protoc` (the `.proto` files are
@@ -51,7 +59,10 @@ exchange (protocol 1.1, so the older-head-unit path), TLS, discovery of a video
 sink, touch, sensors and a microphone, records the H.264 stream, taps the
 centre of the screen, switches night mode on, presses media / voice keys and
 streams a sine wave while the microphone is open. `--bluetooth CAR_ADDRESS`
-adds a Bluetooth service and answers the phone's pairing request.
+adds a Bluetooth service and answers the phone's pairing request. It advertises
+a 16 kHz mono navigation voice sink and grants audio focus; `--sync-focus`
+answers the voice's may-duck request with LOSS like Ford SYNC 4. Run the minimal
+example with `--beep` to send it a test prompt.
 
 ```sh
 # phone side listening on 5277, e.g. the minimal example:
@@ -62,7 +73,8 @@ ffplay stream.h264
 
 **`tools/hu_sim.py`** — an interactive simulator with a window: decodes the
 video live (ffmpeg + OpenCV), sends clicks as touches, plays the media audio
-(ffplay), advertises media audio, cluster navigation and now-playing, and
+and navigation voice (ffplay), advertises media audio, a navigation voice sink
+(`--sync-focus` as above), cluster navigation and now-playing, and
 mimics specific screens:
 
 ```sh

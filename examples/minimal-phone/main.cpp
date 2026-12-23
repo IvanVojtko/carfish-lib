@@ -8,8 +8,12 @@
 // directory: a generated self-signed identity, or an imported one, switching
 // to the other after a head unit refuses one.
 //
-//   carfish-minimal-phone [cert.pem key.pem]
+//   carfish-minimal-phone [cert.pem key.pem] [--beep]
 //   python3 tools/fake_hu.py --host 127.0.0.1 --port 5277 --frames 0
+//
+// --beep plays a short tone as "navigation voice" two seconds after the car's
+// guidance channel opens, to see the voice path (focus request, stream start,
+// stop after 3 s of silence) in the log.
 #include <carfish/identitystore.h>
 #include <carfish/session.h>
 #include <carfish/tcptransport.h>
@@ -17,6 +21,9 @@
 #include <QCoreApplication>
 #include <QStandardPaths>
 #include <QTextStream>
+#include <QTimer>
+#include <QtEndian>
+#include <QtMath>
 
 class TestVideo : public carfish::VideoStream
 {
@@ -33,12 +40,51 @@ public:
     void requestKeyFrame() override {}
 };
 
+// Navigation voice: silence, with one 600 ms beep 2 s after start. A real
+// application captures its navigation app's audio here instead.
+class BeepVoice : public carfish::AudioStream
+{
+public:
+    using AudioStream::AudioStream;
+    bool start(int rate, int channels, QString *) override
+    {
+        m_rate = rate;
+        m_channels = channels;
+        m_ms = 0;
+        m_timer.setInterval(50);
+        QObject::connect(&m_timer, &QTimer::timeout, this, [this] { tick(); }, Qt::UniqueConnection);
+        m_timer.start();
+        return true;
+    }
+    void stop() override { m_timer.stop(); }
+    QString describe() const override { return QStringLiteral("a test beep"); }
+
+private:
+    void tick()
+    {
+        const int frames = m_rate / 20;
+        QByteArray data(frames * m_channels * 2, '\0');
+        if (m_ms >= 2000 && m_ms < 2600)
+            for (int i = 0; i < frames; ++i)
+                for (int c = 0; c < m_channels; ++c)
+                    qToLittleEndian<qint16>(qint16(6000 * qSin(2 * M_PI * 880 * i / m_rate)),
+                                            reinterpret_cast<uchar *>(data.data()) + 2 * (i * m_channels + c));
+        m_ms += 50;
+        emit pcm(data, 0);
+    }
+    QTimer m_timer;
+    int m_rate = 16000, m_channels = 1, m_ms = 0;
+};
+
 int main(int argc, char *argv[])
 {
     QCoreApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("carfish-minimal-phone"));
+    const bool beep = argc > 1 && QByteArray(argv[argc - 1]) == "--beep";
+    if (beep)
+        --argc;
     if (argc != 1 && argc != 3) {
-        QTextStream(stderr) << "usage: carfish-minimal-phone [cert.pem key.pem]\n";
+        QTextStream(stderr) << "usage: carfish-minimal-phone [cert.pem key.pem] [--beep]\n";
         return 2;
     }
     QTextStream out(stdout);
@@ -64,6 +110,8 @@ int main(int argc, char *argv[])
 
     auto *transport = carfish::TcpTransport::server(5277, &app);
     auto *session = new carfish::Session(transport, config, new TestVideo, nullptr, &app);
+    if (beep)
+        session->setGuidanceStream(new BeepVoice);
     if (identities) {
         // A real application would reconnect with the other identity.
         QObject::connect(session, &carfish::Session::certificateRefused, identities,

@@ -77,3 +77,10 @@ if(CARFISHLIB_SYSTEM)
     set_target_properties(test_dhcp PROPERTIES AUTOMOC ON)
     add_test(NAME dhcp COMMAND test_dhcp)
 endif()
+
+# Audio focus and the navigation voice, against the scripted car in headunit.h.
+add_executable(test_session_guidance test_session_guidance.cpp headunit.h)
+target_include_directories(test_session_guidance PRIVATE ${CARFISHLIB_PROTO_GEN})
+target_link_libraries(test_session_guidance carfish::lib PkgConfig::CARFISHLIB_DEPS Qt5::Test)
+set_target_properties(test_session_guidance PROPERTIES AUTOMOC ON)
+add_test(NAME session_guidance COMMAND test_session_guidance)

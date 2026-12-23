@@ -80,6 +80,11 @@ enum class AudioCodec {
 // A head unit names one codec for its media audio. Most take PCM; one that
 // asks for AAC gets it only from a stream that can encode it: the session
 // calls setCodec() before start(), and falls back to PCM when it says no.
+//
+// The same interface supplies the navigation voice (Session::setGuidanceStream(),
+// normally 16 kHz mono): that stream is started when the guidance channel is
+// configured and runs until the session ends; the session sends it to the car
+// only while it is not silent.
 class AudioStream : public QObject
 {
     Q_OBJECT
