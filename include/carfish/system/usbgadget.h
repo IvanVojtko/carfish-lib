@@ -175,7 +175,7 @@ public:
 
 public slots:
     void Start(const QDBusMessage &message);
-    void Stop();
+    void Stop(const QDBusMessage &message);
 
 signals:
     void CablePlugged();
@@ -187,6 +187,7 @@ signals:
 
 private:
     UsbGadget *m_usb;
+    QDBusConnection m_bus;
     QDBusServiceWatcher *m_client;   // the client the running session belongs to
 };
 

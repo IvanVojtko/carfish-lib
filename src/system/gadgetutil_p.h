@@ -106,6 +106,16 @@ qint64 msSinceWork();
 QDBusServiceWatcher *newClientWatch(const QDBusConnection &bus, QObject *parent);
 bool watchClient(QDBusServiceWatcher *watch, const QDBusMessage &caller);
 void unwatchClient(QDBusServiceWatcher *watch);
+// Whether `watch` follows a client other than the caller: the session that
+// runs is somebody else's.
+bool watchesOther(const QDBusServiceWatcher *watch, const QDBusMessage &caller);
+
+// Asks the application's check (carfish/system/callercheck.h) about a method
+// call. False: refused; the caller has its error reply and the method must
+// return without doing anything.
+bool callerAllowed(const QDBusConnection &bus, const QDBusMessage &call);
+// Answers a method call with an error instead of the empty reply.
+void refuse(const QDBusConnection &bus, const QDBusMessage &call, const QString &reason);
 
 } // namespace gadgetutil
 } // namespace carfish

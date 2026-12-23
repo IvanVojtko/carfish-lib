@@ -1053,6 +1053,7 @@ void UsbGadget::checkCable()
 UsbGadgetAdaptor::UsbGadgetAdaptor(UsbGadget *usb, const QDBusConnection &bus)
     : QDBusAbstractAdaptor(usb)
     , m_usb(usb)
+    , m_bus(bus)
     , m_client(newClientWatch(bus, this))
 {
     connect(m_client, &QDBusServiceWatcher::serviceUnregistered, this, [this](const QString &name) {
@@ -1073,6 +1074,16 @@ UsbGadgetAdaptor::UsbGadgetAdaptor(UsbGadget *usb, const QDBusConnection &bus)
 
 void UsbGadgetAdaptor::Start(const QDBusMessage &message)
 {
+    if (!callerAllowed(m_bus, message))
+        return;
+    // The running session stays with the client that started it: following a
+    // second one instead ended the session when that one left.
+    if (m_usb->running() && watchesOther(m_client, message)) {
+        emit m_usb->log(QStringLiteral("usb: %1 asked for a wired session, but one is already running for another "
+                                 "application").arg(message.service()));
+        refuse(m_bus, message, QStringLiteral("the phone's USB is in use by another application"));
+        return;
+    }
     if (!watchClient(m_client, message)) {
         emit m_usb->log(QStringLiteral("usb: not starting: the application that asked for the wired session (%1) "
                                        "has left already").arg(message.service()));
@@ -1081,8 +1092,10 @@ void UsbGadgetAdaptor::Start(const QDBusMessage &message)
     m_usb->start();
 }
 
-void UsbGadgetAdaptor::Stop()
+void UsbGadgetAdaptor::Stop(const QDBusMessage &message)
 {
+    if (!callerAllowed(m_bus, message))
+        return;
     unwatchClient(m_client);
     m_usb->stop();
 }

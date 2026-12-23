@@ -200,7 +200,7 @@ public:
 
 public slots:
     void Start(const QDBusMessage &message);
-    void Stop();
+    void Stop(const QDBusMessage &message);
 
 signals:
     void Ready(const QString &interface, const QString &address);
@@ -213,6 +213,7 @@ signals:
 
 private:
     MirrorLinkGadget *m_gadget;
+    QDBusConnection m_bus;
     QDBusServiceWatcher *m_client;   // the client the running session belongs to
 };
 

@@ -134,7 +134,7 @@ connect(session, &carfish::Session::certificateRefused, ids, &carfish::IdentityS
 | `drivingStatus(int)` | driving restrictions bitmask, 0 = none | limit UI while moving |
 | `mediaKey(action)` | `play`, `pause`, `play-pause`, `stop`, `next`, `prev`, `ff`, `rew` (`-long` suffix for long presses) | drive your media player (MPRIS) |
 | `navKey(action)` | `back`, `home`, `menu`, `up`, `down`, `left`, `right`, `select`, `rotary` | UI focus navigation |
-| `voiceRequested(bool)` | the voice button toggled the car microphone | start/stop a voice assistant |
+| `voiceRequested(bool)` | the voice button toggled the car microphone (always `true` with `Config::voiceKeyOpensMicrophone` off, which leaves the microphone closed) | start/stop a voice assistant |
 | `microphoneStarted(rate, ch)`, `microphoneData(pcm)`, `microphoneStopped()` | the car's microphone | record / recognise |
 | `phoneChannelReady()` | the car can show calls | push the current call with `updateCall()` |
 | `phoneAnswer()`, `phoneReject()` | call screen taps, CALL / ENDCALL buttons | drive telephony |

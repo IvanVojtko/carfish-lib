@@ -17,6 +17,11 @@ in-memory transport (TLS with a throwaway `openssl req` certificate; skipped
 without `openssl`), for the Bluetooth channel's message flow. Reuse it for other
 session tests.
 
+`tests/test_session_microphone.cpp` covers the voice button and the car's
+microphone (opened only when wanted, closed again after the limit), and
+`tests/test_tcptransport.cpp` a head unit that stops answering without closing
+its connection, against one that is merely quiet.
+
 `tests/test_credentials.cpp` covers phone identities: a generated certificate
 passes `inspectCredentials()` (v3, RSA-2048, 30 years, key `0600`), PKCS#12 and
 encrypted-PEM imports round trip (and fail with a wrong password or a

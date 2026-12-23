@@ -27,12 +27,13 @@ public:
         ++starts;
         return true;
     }
-    void stop() override {}
+    void stop() override { ++stops; }
     void requestKeyFrame() override { ++keyRequests; }
     void setHeadUnitBusy(bool b) override { busy = b; }
     void emitFrame(const QByteArray &au, bool key) { emit frame(au, 0, key); }
 
     int starts = 0;
+    int stops = 0;
     int keyRequests = 0;
     bool busy = false;
 };
@@ -127,6 +128,25 @@ private slots:
         QVERIFY(!f.video->busy);
         f.ack(2);
         QCOMPARE(f.sent(), (QStringList{"I0", "P1"}));
+    }
+
+    // A record that doesn't verify while the picture is up. TLS is broken from
+    // then on, so the MEDIA_STOP for the running stream can't be encrypted;
+    // sending it from fail() failed again and never ended. The session ends
+    // once, for the first reason.
+    void brokenTlsWhileShownEndsTheSessionOnce()
+    {
+        Fixture f(this);
+        QVERIFY(f.shown());
+        f.video->emitFrame("I0", true);
+        QSignalSpy finished(&f.session, &Session::finished);
+        QByteArray record = QByteArray::fromHex("1703030020");
+        record.append(QByteArray(32, '\x5a'));
+        f.hu.sendRawFrame(kVideoChannel, 0x0b, record); // first | last | encrypted
+        QCOMPARE(finished.count(), 1);
+        const QString reason = finished.first().first().toString();
+        QVERIFY2(reason.startsWith(QStringLiteral("can't decrypt a message from the head unit")), qPrintable(reason));
+        QCOMPARE(f.video->stops, 1);
     }
 
 private:

@@ -1,4 +1,5 @@
 #include "carfish/system/wifihelper.h"
+#include "gadgetutil_p.h"
 
 #include <QDBusArgument>
 #include <QDBusConnection>
@@ -641,22 +642,28 @@ void WifiHelper::revertRouting(bool leave)
 }
 
 // ---------------------------------------------------------------- adaptor
-WifiHelperAdaptor::WifiHelperAdaptor(WifiHelper *helper)
+WifiHelperAdaptor::WifiHelperAdaptor(WifiHelper *helper, const QDBusConnection &bus)
     : QDBusAbstractAdaptor(helper)
     , m_helper(helper)
+    , m_bus(bus)
 {
     connect(m_helper, &WifiHelper::joined, this, &WifiHelperAdaptor::Joined);
     connect(m_helper, &WifiHelper::failed, this, &WifiHelperAdaptor::Failed);
     connect(m_helper, &WifiHelper::log, this, &WifiHelperAdaptor::Log);
 }
 
-void WifiHelperAdaptor::Join(const QString &ssid, const QString &passphrase, const QString &bssid)
+void WifiHelperAdaptor::Join(const QString &ssid, const QString &passphrase, const QString &bssid,
+                             const QDBusMessage &message)
 {
+    if (!gadgetutil::callerAllowed(m_bus, message))
+        return;
     m_helper->join(ssid, passphrase, bssid);
 }
 
-void WifiHelperAdaptor::Release()
+void WifiHelperAdaptor::Release(const QDBusMessage &message)
 {
+    if (!gadgetutil::callerAllowed(m_bus, message))
+        return;
     m_helper->release();
 }
 

@@ -4,6 +4,10 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+
 Q_LOGGING_CATEGORY(lcTcp, "aap.tcp")
 
 // The head unit often opens its AAP TCP listener a moment AFTER it hands us the
@@ -60,6 +64,7 @@ void TcpTransport::start()
             qCInfo(lcTcp) << "head unit connected from" << s->peerAddress().toString();
             m_live = true;
             adopt(s);
+            tuneSocket();
             emit connected();
         });
         if (!m_server->listen(QHostAddress::Any, m_port)) {
@@ -83,6 +88,7 @@ void TcpTransport::tryConnect()
     connect(s, &QTcpSocket::connected, this, [this] {
         m_live = true;
         m_connectTimer.stop();
+        tuneSocket();
         qCInfo(lcTcp) << "connected to" << m_host << m_port << "on attempt" << m_connectAttempts;
         emit connected();
     });
@@ -115,13 +121,12 @@ void TcpTransport::retryConnect(const QString &why)
 void TcpTransport::adopt(QTcpSocket *socket)
 {
     m_socket = socket;
-    socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
     connect(socket, &QTcpSocket::readyRead, this, [this] {
         emit dataReceived(m_socket->readAll());
     });
     connect(socket, &QTcpSocket::disconnected, this, [this] {
         if (m_live)
-            emit disconnected(QStringLiteral("socket closed"));
+            drop(QStringLiteral("socket closed"));
     });
     connect(socket, static_cast<void (QAbstractSocket::*)(QAbstractSocket::SocketError)>(&QAbstractSocket::error),
             this, [this](QAbstractSocket::SocketError) {
@@ -129,10 +134,44 @@ void TcpTransport::adopt(QTcpSocket *socket)
         // Before the session is live, a connect error just means the head unit's
         // AAP server is not up yet — retry instead of tearing the session down.
         if (m_live)
-            emit disconnected(err);
+            drop(err);
         else
             retryConnect(err);
     });
+}
+
+// The live connection is gone. Said once: a socket reports an error and then,
+// for the same event, that it is disconnected.
+void TcpTransport::drop(const QString &why)
+{
+    m_live = false;
+    m_socket->disconnect(this);
+    emit disconnected(why);
+}
+
+// For a connected socket: before that there is none to set options on, and Qt
+// drops them without a word.
+void TcpTransport::tuneSocket()
+{
+    m_socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+    if (m_deadPeerMs <= 0)
+        return;
+    // A car that drives off, or loses power, closes nothing: the kernel would
+    // go on resending for about 15 minutes, and with nothing to send never
+    // notice. Its TCP stack acknowledges what we send, and keepalive probes
+    // when we send nothing, whatever its Android Auto software is busy with;
+    // when that stops for this long the connection is gone.
+    const int fd = int(m_socket->socketDescriptor());
+    const int on = 1;
+    const int probeS = qMax(1, m_deadPeerMs / 5000);
+    const int probes = qMax(2, m_deadPeerMs / 1000 / probeS - 1);
+    const unsigned int timeout = unsigned(m_deadPeerMs);
+    if (::setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof on) != 0
+            || ::setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &probeS, sizeof probeS) != 0
+            || ::setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &probeS, sizeof probeS) != 0
+            || ::setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &probes, sizeof probes) != 0
+            || ::setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &timeout, sizeof timeout) != 0)
+        qCWarning(lcTcp) << "cannot watch the connection for a dead peer:" << qt_error_string();
 }
 
 void TcpTransport::stop()

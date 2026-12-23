@@ -1,10 +1,13 @@
 #include "gadgetutil_p.h"
+#include "carfish/system/callercheck.h"
 
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
+#include <QDBusError>
 #include <QDBusMessage>
 #include <QDBusReply>
 #include <QDBusServiceWatcher>
+#include <QDebug>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -328,5 +331,40 @@ void unwatchClient(QDBusServiceWatcher *watch)
     watch->setWatchedServices(QStringList());
 }
 
+bool watchesOther(const QDBusServiceWatcher *watch, const QDBusMessage &caller)
+{
+    const QStringList watched = watch->watchedServices();
+    return !watched.isEmpty() && !watched.contains(caller.service());
+}
+
+static CallerCheck g_callerCheck; // set once at start, main thread only
+
+bool callerAllowed(const QDBusConnection &bus, const QDBusMessage &call)
+{
+    if (!g_callerCheck || call.service().isEmpty()) // no check, or not called over a bus
+        return true;
+    QString who;
+    if (g_callerCheck(bus, call, &who))
+        return true;
+    qWarning().noquote() << "carfish::system: refused" << call.interface() + QLatin1Char('.') + call.member()
+                         << "for" << (who.isEmpty() ? call.service() : who);
+    refuse(bus, call, QStringLiteral("this caller may not use %1").arg(call.interface()));
+    return false;
+}
+
+void refuse(const QDBusConnection &bus, const QDBusMessage &call, const QString &reason)
+{
+    if (call.service().isEmpty())
+        return;
+    call.setDelayedReply(true); // ours instead of Qt's empty one
+    bus.send(call.createErrorReply(QDBusError::AccessDenied, reason));
+}
+
 } // namespace gadgetutil
+
+void setCallerCheck(const CallerCheck &check)
+{
+    gadgetutil::g_callerCheck = check;
+}
+
 } // namespace carfish
