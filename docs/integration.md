@@ -96,12 +96,16 @@ It is started with the guidance channel's format (usually 16 kHz mono) and
 runs for the whole session: keep emitting PCM (silence between prompts is
 fine, so is nothing). The library does the rest: on sound it asks the car to
 duck its own audio, holds up to 1 s until the car agrees, streams the prompt,
-and 3 s after the last sound closes the channel and gives focus back to the
-music. Capture it from a sink of its own (e.g. a PulseAudio sink your
+and 3 s after the last sound closes the channel and gives focus back. Your music
+is not stopped for a prompt: the session lowers it (`Config::guidanceDuckGain`)
+while the voice speaks. Only a stream that emits AAC has to do that itself, in
+`setGain()`, with `PcmGain` before its encoder.
+
+Capture the voice from a sink of its own (e.g. a PulseAudio sink your
 navigation app's stream is moved to), not from the media sink.
 
-Not every car has a guidance channel. `guidanceChannelKnown(bool)` (or
-`hasGuidanceChannel()` afterwards) says which: when it is `false`, route the
+Not every car has a guidance channel, or lets us use it. `guidanceChannelKnown(bool)`
+(or `hasGuidanceChannel()` afterwards) says which: when it is `false`, route the
 navigation voice into the media capture instead (for PulseAudio, a loopback
 from the voice sink into the media sink), or the car never hears it.
 
@@ -160,7 +164,7 @@ connect(session, &carfish::Session::certificateRefused, ids, &carfish::IdentityS
 | `phoneAnswer()`, `phoneReject()` | call screen taps, CALL / ENDCALL buttons | drive telephony |
 | `energyStatus(pct, rangeKm, electric, low)` | the car's fuel / battery level | battery-at-arrival estimate |
 | `bluetoothPairingResponse(ok, alreadyPaired, carAddress)`, `bluetoothAuthenticationData(data)` | the car's answer to the phone's Bluetooth pairing request, the passkey it shows | `BluetoothPairer::attach()` |
-| `guidanceChannelKnown(bool)` | after discovery: whether the car has a navigation voice channel | if not, mix the voice into media audio |
+| `guidanceChannelKnown(bool)` | whether the navigation voice has a working channel of its own | if not, mix the voice into media audio |
 
 Connect them with the session (or an object it owns) as the context, so they go
 away with it.

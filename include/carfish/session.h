@@ -3,6 +3,7 @@
 #include "cryptor.h"
 #include "framer.h"
 #include "navigation.h"
+#include "pcmgain.h"
 #include "streams.h"
 #include "touchmapper.h"
 
@@ -70,6 +71,9 @@ public:
         // The microphone is closed again after this long, whatever the voice
         // button does (0 = never): nobody wants a forgotten one in the cabin.
         int microphoneMaxMs = 30000;
+        // The music's volume while the navigation voice speaks (0..1): 0.2 is
+        // what Android ducks to, 1 leaves the music alone.
+        double guidanceDuckGain = 0.2;
     };
 
     enum TouchAction { TouchDown, TouchUp, TouchMove };
@@ -115,13 +119,12 @@ public:
     // session: emit silence (or nothing) between prompts. The session gates it
     // itself: on sound it asks the car for transient (ducking) focus and holds
     // up to 1 s of audio until the car grants it; after 3 s of silence it
-    // closes the channel and hands focus back. If the car has no guidance
-    // channel (see guidanceChannelKnown()), mix the voice into the media
-    // AudioStream instead.
+    // closes the channel and hands focus back. Music that was playing goes on
+    // meanwhile, lower (Config::guidanceDuckGain). If the voice can't go this
+    // way (see guidanceChannelKnown()), mix it into the media AudioStream.
     void setGuidanceStream(AudioStream *guidance);
-    // Whether the head unit advertised a guidance audio channel. Valid after
-    // guidanceChannelKnown() was emitted.
-    bool hasGuidanceChannel() const { return m_carHasGuidance; }
+    // What guidanceChannelKnown() last said; false before.
+    bool hasGuidanceChannel() const { return m_guidanceAvailable; }
 
     void start();
     void shutdown();
@@ -228,9 +231,12 @@ signals:
     // While the phone pairs, the passkey or PIN the car shows. Answer with
     // sendBluetoothAuthenticationResult().
     void bluetoothAuthenticationData(const QString &authData);
-    // After service discovery: whether the head unit has a guidance (navigation
-    // voice) audio channel. When it has none, the application should play the
-    // navigation voice through the media AudioStream (mixed with the music).
+    // Whether the navigation voice reaches the car on a channel of its own:
+    // true once the guidance channel is set up and the stream runs; false when
+    // the head unit has none, refuses it or doesn't answer (within 5 s), when
+    // the stream fails to start, or without setGuidanceStream(). On false the
+    // application should play the voice through the media AudioStream (mixed
+    // with the music). Emitted again if the answer changes.
     void guidanceChannelKnown(bool available);
 
 private:
@@ -310,21 +316,24 @@ private:
     // A few seconds after the channel opens: say where media audio setup stalled.
     void checkMediaAudioSetup();
 
-    // Audio focus for the two output streams (ported from Autosail's
-    // CarAudioFocus): media holds GAIN while its channel is up; navigation
-    // voice asks for GAIN_TRANSIENT_MAY_DUCK per prompt, then GAIN back (or
-    // RELEASE without media).
+    // Audio focus for the two output streams (after Autosail's CarAudioFocus):
+    // media holds GAIN while its channel is up; navigation voice asks for
+    // GAIN_TRANSIENT_MAY_DUCK per prompt, and afterwards for what media had.
     void requestAudioFocus(int request);
-    void requestGuidanceFocus(bool playing);
-    bool guidanceGranted() const { return m_mediaFocus || m_guidanceFocus || m_guidanceAnswered; }
+    int takeAnsweredFocusRequest(bool unsolicited); // 0 = the car's own decision
+    bool guidanceGranted() const { return m_mediaFocus || m_guidanceFocus; }
     void applyMediaFocus();
+    void openMediaAudio(ChannelInfo &ch); // MEDIA_START (+ codec config)
 
     // Navigation voice (see setGuidanceStream()).
+    void setGuidanceAvailable(bool available);
+    void checkGuidanceSetup();
     void sendGuidance(const QByteArray &pcm, quint64 timestampUs);
     void pumpGuidance();
     void endGuidancePrompt();      // 3 s of silence: close the channel, hand focus back
     void stopGuidanceStream();     // MEDIA_STOP + log the stream's numbers
     void clearGuidanceQueue();
+    void updateDucking();
 
     // Microphone (car mic -> phone). Opened on demand (e.g. a voice key).
     void requestMicrophone(bool on);
@@ -378,15 +387,29 @@ private:
     // Navigation voice and the audio focus state.
     AudioStream *m_guidance = nullptr;
     int m_guidanceChannel = -1;
-    bool m_carHasGuidance = false;
+    bool m_carHasGuidance = false;    // the head unit advertises a guidance sink
+    bool m_guidanceKnown = false;     // guidanceChannelKnown() was emitted, with
+    bool m_guidanceAvailable = false; //   this
+    struct FocusRequest { int request; qint64 sentMs; };
+    QVector<FocusRequest> m_focusPending; // not answered yet, oldest first
     bool m_mediaWantsFocus = false;   // media channel up: we hold (or asked for) GAIN
     bool m_focusRequested = false;    // some focus asked for and not released
-    bool m_mediaFocus = false;        // the car's last state lets media play
-    bool m_guidanceFocus = false;     //   ... lets navigation voice play
-    bool m_guidanceAnswered = false;  // the car answered the prompt's request (Ford SYNC: with LOSS)
+    bool m_mediaFocus = false;        // the car lets media play
+    // Who has the sound when media may not play: a source the driver chose
+    // (Lost: not ours to take back), or something passing like a call
+    // (LostForNow: the car gives it back).
+    enum class MediaLoss { None, LostForNow, Lost };
+    MediaLoss m_mediaLoss = MediaLoss::None;
+    bool m_mediaReopen = false;       // the car said LOSS for a prompt: START again after it
+    bool m_guidanceFocus = false;     // the car lets this prompt play
     bool m_guidancePlaying = false;   // a prompt is sounding (silence gate open)
     bool m_guidancePriming = false;   // stream started, building its 200 ms lead
     bool m_syncLossLogged = false;
+    // The music is lowered while the voice speaks, and a moment longer.
+    PcmGain m_mediaGain;
+    bool m_ducked = false;
+    QTimer m_duckHold;
+    QTimer m_guidancePrime;           // the lead is over, whatever was gathered
     struct PcmChunk { QByteArray pcm; quint64 timestampUs; };
     QVector<PcmChunk> m_guidanceQueue;
     int m_guidanceQueuedBytes = 0;

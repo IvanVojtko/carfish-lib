@@ -75,6 +75,7 @@ set(CARFISHLIB_PUBLIC_HEADERS
     include/carfish/mirrorlinkupnp.h
     include/carfish/mirrorlinkvnc.h
     include/carfish/navigation.h
+    include/carfish/pcmgain.h
     include/carfish/session.h
     include/carfish/streams.h
     include/carfish/tcptransport.h

@@ -82,31 +82,49 @@ CONFIG and runs all session; the library gates it (ported from Autosail's
 1. a chunk with a sample beyond ±8 opens a prompt:
    AUDIO_FOCUS_REQUEST{GAIN_TRANSIENT_MAY_DUCK};
 2. until focus is granted, up to 1 s of the newest audio is held;
-3. once granted: START, then DATA after a 200 ms lead, the whole backlog in
-   order (below HU 5.0: up to max_unacked + 4 in flight, the rest waits for
-   ACKs);
-4. 3 s without sound: STOP, then AUDIO_FOCUS_REQUEST{GAIN} when media audio
-   is open (back to the music), else {RELEASE};
-5. focus lost mid-prompt: STOP and drop the backlog; a new START follows if
+3. once granted: START, then DATA after a 200 ms lead (or 200 ms, for a chime
+   shorter than that), the whole backlog in order (below HU 5.0: up to
+   max_unacked + 4 in flight, the rest waits for ACKs);
+4. media audio that was playing goes on, lowered to
+   `Config::guidanceDuckGain` (0.2, Android's own ducking) until 1 s after the
+   voice's last sound. The session scales PCM itself; a stream that emits AAC
+   gets `AudioStream::setGain()`;
+5. 3 s without sound: STOP, then hand the focus back: AUDIO_FOCUS_REQUEST{GAIN}
+   if the music had it, {RELEASE} if the car plays a source of its own (a GAIN
+   switches a VW MIB3 from the radio to the phone) or there is no media audio,
+   nothing while a LOSS_TRANSIENT the car sent of its own accord lasts (it gives
+   the focus back);
+6. focus lost mid-prompt: STOP and drop the backlog; a new START follows if
    focus comes back while the prompt still sounds.
 
-The session emits `guidanceChannelKnown(bool)` after discovery. A car without a
-GUIDANCE sink hears the voice only if the application mixes it into media.
+The session emits `guidanceChannelKnown(bool)`: true once the channel is set up
+and the stream runs, false without a GUIDANCE sink or a guidance stream, when
+the car refuses the channel or leaves its setup unanswered for 5 s, or when the
+stream fails to start. On false the car hears the voice only if the application
+mixes it into media.
 
 ### Audio focus
 
-Ported from Autosail's `CarAudioFocus`. AUDIO_FOCUS_NOTIFICATION `{1 state,
-2 unsolicited}`; an answer is a notification with `unsolicited = false` while
-a prompt is sounding.
+After Autosail's `CarAudioFocus`. AUDIO_FOCUS_NOTIFICATION is `{1 state,
+2 unsolicited}`. One that isn't unsolicited answers the oldest request still
+open; a request unanswered for 2 s is skipped when a newer one waits (cars leave
+some without an answer).
+
+The answer to a prompt's request is about the voice alone: it neither stops
+nor starts the music. The same goes for states 2 and 7 while a prompt sounds.
 
 | State | Media plays | Voice plays |
 |---|---|---|
-| 1 GAIN, 6 GAIN_MEDIA_ONLY | yes | yes |
-| 2 GAIN_TRANSIENT | only if unsolicited (answering the prompt it is the voice's) | yes |
-| 4 LOSS_TRANSIENT_CAN_DUCK | yes (the car ducks it) | yes |
-| 7 GAIN_TRANSIENT_GUIDANCE_ONLY | no | yes |
-| 3 LOSS | no | only as the answer to the prompt (Ford SYNC 4) |
+| 1 GAIN, 6 GAIN_MEDIA_ONLY | yes; as a prompt's answer: as before | yes |
+| 2 GAIN_TRANSIENT | yes; during a prompt: as before | yes |
+| 4 LOSS_TRANSIENT_CAN_DUCK | yes (the car ducks it); as a prompt's answer: as before | yes |
+| 7 GAIN_TRANSIENT_GUIDANCE_ONLY | no; during a prompt: as before | yes, during a prompt |
+| 3 LOSS | no; as a prompt's answer: as before | only as the prompt's answer (Ford SYNC 4) |
 | 5 LOSS_TRANSIENT | no | no |
+
+After a prompt answered with LOSS, the media channel gets a STOP and a new START
+once GAIN is back, in case the car closed the stream; the `AudioStream` is not
+stopped for it.
 
 Requests: GAIN 1, GAIN_TRANSIENT 2, GAIN_TRANSIENT_MAY_DUCK 3, RELEASE 4.
 The library does not re-ask when a car leaves a GAIN unanswered (Autosail

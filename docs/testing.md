@@ -44,7 +44,9 @@ network and the FunctionFS descriptors.
 of TLS, configurable services and audio-focus answers; needs the `openssl`
 tool for a throwaway certificate). It covers media focus transitions, focus
 release at shutdown, the navigation voice's silence gate, lead, backlog limit
-and flow control, and the Ford SYNC LOSS answer. Reuse the harness for other
+and flow control, how each focus answer (Ford SYNC's LOSS, VW's guidance-only)
+leaves the music playing but lowered, calls and the radio around a prompt, and
+guidance channels that don't work. Reuse the harness for other
 session tests.
 
 ## Head-unit simulators

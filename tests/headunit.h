@@ -86,8 +86,14 @@ public:
     using AudioStream::AudioStream;
     bool running = false;
     int starts = 0, stops = 0, rate = 0, channels = 0;
+    bool failStart = false;
+    double gain = 1.0; // setGain(), for encoded audio
+    bool setCodec(carfish::AudioCodec) override { return true; }
+    void setGain(double g) override { gain = g; }
     bool start(int r, int c, QString *) override
     {
+        if (failStart)
+            return false;
         running = true;
         ++starts;
         rate = r;
@@ -129,6 +135,10 @@ public:
     quint16 major = 1, minor = 7;
     int maxUnacked = 4;
     bool autoAck = true;
+    int refuseChannel = -1;  // answer opening this channel with an error
+    int silentChannel = -1;  // never answer MEDIA_SETUP on this one
+    bool focusFirst = false; // give GAIN unasked, before any channel is set up
+    int mediaCodec = aap::CODEC_PCM;
     // AudioFocusRequestType -> AudioFocusState to answer with, or -1 for no answer.
     std::function<int(int)> focusAnswer = [](int request) {
         switch (request) {
@@ -210,6 +220,14 @@ public:
                 n += r.body.size() - 8;
         return n;
     }
+    // The loudest sample of a MEDIA_DATA message with PCM.
+    static int peak(const QByteArray &data)
+    {
+        int max = 0;
+        for (int o = 8; o + 1 < data.size(); o += 2)
+            max = qMax(max, qAbs(int(qFromLittleEndian<qint16>(reinterpret_cast<const uchar *>(data.constData()) + o))));
+        return max;
+    }
     // Index in received of the last message matching, or -1.
     int lastIndex(quint8 channel, quint16 id) const
     {
@@ -244,7 +262,7 @@ private:
         if (mediaSink) {
             aap::Service *s = r.add_services();
             s->set_id(Media);
-            s->mutable_media_sink_service()->set_codec_type(aap::CODEC_PCM);
+            s->mutable_media_sink_service()->set_codec_type(mediaCodec);
             s->mutable_media_sink_service()->set_audio_type(aap::AUDIO_MEDIA);
             aap::AudioConfig *ac = s->mutable_media_sink_service()->add_audio_configs();
             ac->set_sample_rate(48000);
@@ -291,6 +309,8 @@ private:
             case aap::MSG_SERVICE_DISCOVERY_REQUEST:
                 established = true;
                 send(0, aap::MSG_SERVICE_DISCOVERY_RESPONSE, discovery());
+                if (focusFirst)
+                    sendFocus(aap::AUDIO_FOCUS_STATE_GAIN, true);
                 break;
             case aap::MSG_AUDIO_FOCUS_REQUEST: {
                 aap::AudioFocusRequest req;
@@ -309,7 +329,7 @@ private:
         }
         if (m.id() == aap::MSG_CHANNEL_OPEN_REQUEST && m.control) {
             aap::ChannelOpenResponse resp;
-            resp.set_status(aap::STATUS_SUCCESS);
+            resp.set_status(m.channel == refuseChannel ? decltype(resp.status())(-1) : aap::STATUS_SUCCESS);
             send(m.channel, aap::MSG_CHANNEL_OPEN_RESPONSE, resp.SerializeAsString(), true);
             return;
         }
@@ -317,6 +337,8 @@ private:
             return;
         switch (m.id()) {
         case aap::MEDIA_SETUP: {
+            if (m.channel == silentChannel)
+                break;
             aap::MediaConfig cfg;
             cfg.set_status(0);
             cfg.set_max_unacked(uint32_t(maxUnacked));

@@ -99,6 +99,11 @@ public:
     // Produce this codec from the next start() on; false if it can't (the
     // stream then stays as it was). PCM must always be accepted.
     virtual bool setCodec(AudioCodec codec) { return codec == AudioCodec::Pcm; }
+    // Play at this volume (0..1) from now on: the session lowers the music
+    // while the navigation voice speaks. Only for a stream that emits encoded
+    // audio (PcmGain does the work, before the encoder); PCM the session
+    // scales itself. Without it that car's music stays at full volume.
+    virtual void setGain(double gain) { Q_UNUSED(gain) }
 
 signals:
     // PCM chunks, or AAC access units after setCodec(AudioCodec::Aac).
