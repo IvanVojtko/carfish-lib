@@ -36,6 +36,15 @@ On Sailfish OS add to the spec: `BuildRequires: pkgconfig(openssl)`,
 `pkgconfig(protobuf-lite)`, `protobuf-compiler`, `pkgconfig(Qt5DBus)`,
 `pkgconfig(Qt5Network)`, `pkgconfig(Qt5Gui)`.
 
+**Build type.** Build with `NDEBUG` defined (`CMAKE_BUILD_TYPE` `Release` or
+`RelWithDebInfo`); an RPM `%cmake` sets no build type, so set one in your
+`CMakeLists.txt`. Without `NDEBUG`, protobuf 25 puts a debug hook in
+thread-local storage of your executable. On phones with an Android graphics
+driver (libhybris) that memory is also used by the Android libraries, and the
+application can crash when the car opens its input channel. For the same reason
+keep `thread_local` out of the executable: `readelf -lW <binary>` must show no
+`TLS` segment.
+
 ## 2. Supply the video
 
 The head unit shows only what the phone encodes. Implement
