@@ -1425,7 +1425,9 @@ void Session::sendMediaMetadata()
     send(quint8(m_mediaStatusChannel), MEDIA_PLAYBACK_METADATA, md.SerializeAsString());
     if (!m_mpMetaLogged) {
         m_mpMetaLogged = true;
-        log(tr("now playing -> car: %1 — %2 (%3 s%4)").arg(m_mpTitle, m_mpArtist).arg(m_mpDuration)
+        // What is playing, who calls (updateCall()): not for a log that
+        // users attach to a bug report.
+        log(tr("now playing -> car: a new track (%1 s%2)").arg(m_mpDuration)
                 .arg(m_mpArt.isEmpty() ? QString() : tr(", %1-byte cover").arg(m_mpArt.size())));
     }
 }
@@ -1445,7 +1447,7 @@ void Session::updateCall(int state, const QString &number, const QString &name)
             c->set_caller_id(name.toStdString());
     }
     send(quint8(m_phoneStatusChannel), PHONE_STATUS, status.SerializeAsString());
-    log(tr("phone status -> HU: state %1 %2").arg(state).arg(name.isEmpty() ? number : name));
+    log(tr("phone status -> HU: state %1").arg(state));
 }
 
 void Session::onChannelOpened(ChannelInfo &ch, quint8 channel)
