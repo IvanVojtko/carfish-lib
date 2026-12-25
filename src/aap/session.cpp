@@ -966,7 +966,7 @@ void Session::onServiceDiscovery(const QByteArray &body)
             // fuel is: a plug-in hybrid (e.g. Peugeot 508 Hybrid lists petrol +
             // electric) would otherwise get "arriving with 0%" warnings once its
             // short electric range runs out, though it still has fuel.
-            bool electric = false, combustion = false;
+            bool &electric = m_carElectric, &combustion = m_carCombustion;
             QStringList fuels;
             for (int i = 0; i < ss.supported_fuel_types_size(); ++i) {
                 const int f = ss.supported_fuel_types(i);
@@ -1073,6 +1073,8 @@ void Session::onServiceDiscovery(const QByteArray &body)
     } else if (m_audio) {
         log(tr("media audio: the car offers no media audio sink"));
     }
+
+    emit energySource(m_carElectric, m_carCombustion);
 
     // Channel open requests carry the CONTROL flag on the service channel.
     for (auto it = m_channels.cbegin(); it != m_channels.cend(); ++it) {

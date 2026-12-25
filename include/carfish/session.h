@@ -214,6 +214,9 @@ signals:
     void phoneAnswer();
     void phoneReject();
     void phoneChannelReady(); // the HU opened its phone-status channel; push current call
+    // What the car runs on, once per session and before its channels open: both
+    // for a plug-in hybrid, neither when the car does not say.
+    void energySource(bool electric, bool combustion);
     // Car fuel/energy level (from the FUEL sensor). For an EV, levelPct is the
     // battery state-of-charge and rangeKm the remaining range; electric says so.
     void energyStatus(int levelPct, int rangeKm, bool electric, bool low);
@@ -432,7 +435,9 @@ private:
     int m_bluetoothChannel = -1;
     bool m_btAuthPending = false;  // auth data received, result not yet sent
     QSet<int> m_sensorsAvailable; // sensor types the head unit advertised
-    bool m_evCar = false;          // car advertised FUEL_TYPE_ELECTRIC
+    bool m_evCar = false;          // electric and nothing else (see energySource())
+    bool m_carElectric = false;    // car advertised FUEL_TYPE_ELECTRIC
+    bool m_carCombustion = false;  //   and a fuel to burn
     int m_navMinIntervalMs = 1000; // rate floor the head unit advertises
     bool m_navActive = false;      // STATUS(ACTIVE) already sent
     bool m_navClusterReady = false; // cluster channel open / focus granted
