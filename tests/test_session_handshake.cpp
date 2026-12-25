@@ -218,6 +218,40 @@ private slots:
         QCOMPARE(refused.count(), refusal ? 1 : 0);
     }
 
+    // What the car runs on is told once, before its channels open.
+    void energySource_data()
+    {
+        QTest::addColumn<QVector<int>>("fuels");
+        QTest::addColumn<bool>("electric");
+        QTest::addColumn<bool>("combustion");
+        QTest::newRow("not said") << QVector<int>() << false << false;
+        QTest::newRow("electric") << QVector<int>{10} << true << false;
+        QTest::newRow("petrol") << QVector<int>{1} << false << true;
+        QTest::newRow("diesel") << QVector<int>{3, 4} << false << true;
+        QTest::newRow("plug-in hybrid") << QVector<int>{1, 10} << true << true;
+    }
+    void energySource()
+    {
+        QFETCH(QVector<int>, fuels);
+        QFETCH(bool, electric);
+        QFETCH(bool, combustion);
+        Fixture f(this, 15000);
+        f.hu.services = [&](::aap::ServiceDiscoveryResponse &r) {
+            auto *s = r.add_services();
+            s->set_id(2);
+            for (int fuel : fuels)
+                s->mutable_sensor_source_service()->add_supported_fuel_types(fuel);
+            s->mutable_sensor_source_service()->add_sensors()->set_sensor_type(::aap::SENSOR_NIGHT_MODE);
+        };
+        QSignalSpy source(&f.session, &Session::energySource);
+        f.session.start();
+        f.hu.begin(1, 6);
+        QVERIFY(f.hu.runUntil([&] { return f.hu.channelOpened(2); }));
+        QCOMPARE(source.count(), 1);
+        QCOMPARE(source.first().at(0).toBool(), electric);
+        QCOMPARE(source.first().at(1).toBool(), combustion);
+    }
+
 private:
     struct Fixture {
         Fixture(TestSessionHandshake *t, int timeoutMs)
