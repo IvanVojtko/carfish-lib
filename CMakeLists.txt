@@ -9,6 +9,13 @@ else()
     set(CARFISHLIB_TOP_LEVEL OFF)
 endif()
 
+# Without a build type NDEBUG is not defined, and protobuf then adds a debug
+# hook in thread-local storage (docs/integration.md, "Build type"). As a
+# subproject the application chooses.
+if(CARFISHLIB_TOP_LEVEL AND NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 option(CARFISHLIB_SYSTEM "Build carfish::system (root-side USB gadget switches, DHCP server and connman WiFi helper)" ON)
 option(CARFISHLIB_TESTS "Build the unit tests" ${CARFISHLIB_TOP_LEVEL})
 option(CARFISHLIB_EXAMPLES "Build the examples" ${CARFISHLIB_TOP_LEVEL})
