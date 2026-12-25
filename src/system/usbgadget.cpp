@@ -786,7 +786,7 @@ void UsbGadgetWorker::run()
         return;
     }
     emit startRequested(model, serial);
-    emit log(QStringLiteral("usb: AOA start model=\"%1\" serial=\"%2\"").arg(model, serial));
+    emit log(QStringLiteral("usb: AOA start model=\"%1\"").arg(model));
 
     QString ffsDir, err;
     if (!buildAccessoryGadget(m_gadget, m_config, m_udc, &ffsDir, &err)) {
