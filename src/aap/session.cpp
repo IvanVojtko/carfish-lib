@@ -2816,8 +2816,12 @@ void Session::onInput(const ChannelInfo &ch, const QByteArray &body)
     // there: touchmapper.h.
     const QRect content = video.contentRect.isValid() ? video.contentRect
                                                       : QRect(QPoint(), video.videoSize);
-    if (m_touch.isNull())
-        m_touch = TouchMapper(ch.touchSize, video.videoSize, content, m_adjust.touch);
+    if (m_touch.isNull()) {
+        QList<QSize> frames;
+        for (const VideoMode &mode : video.videoModes)
+            frames.append(mode.size);
+        m_touch = TouchMapper(ch.touchSize, video.videoSize, content, m_adjust.touch, frames);
+    }
     // Every pointer teaches the mapper before any is mapped.
     for (const Pointer &q : t.pointers()) {
         if (m_touch.observe(q.x(), q.y()))

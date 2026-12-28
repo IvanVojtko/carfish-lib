@@ -175,6 +175,69 @@ private slots:
         at(m, 640, 240, 640, 420);
     }
 
+    // Jeep Uconnect 5 (Marelli IVI2020, user log 2026-12-27): the panel is
+    // the smallest of its three video configs, 800x480, while 1920x1080 is in
+    // use with a 440 px height margin. Touches are visible-area pixels; scaled
+    // by the panel, the first taps of the drive landed 56 px right and 74 px
+    // low, and worse further out.
+    void panelCopiedFromAnotherVideoConfig()
+    {
+        const QList<QSize> frames{QSize(1920, 1080), QSize(1280, 720), QSize(800, 480)};
+        const QRect visible(0, 220, 1920, 640);
+        TouchMapper m(QSize(800, 480), QSize(1920, 1080), visible, TouchMapper::Auto, frames);
+        QCOMPARE(m.sourceWidth(), 1920);
+        QCOMPARE(m.sourceHeight(), 640);
+        at(m, 40, 223, 40, 443);
+        at(m, 1208, 439, 1208, 659);
+        at(m, 1525, 554, 1525, 774);
+        QVERIFY(!m.observe(1525, 554)); // nothing left to learn from the far taps
+        QVERIFY(!m.observe(54, 595));
+        QCOMPARE(m.sourceWidth(), 1920);
+        QCOMPARE(m.sourceHeight(), 640);
+
+        // The same car on its 800x480 config: the frame-sized panel rule.
+        TouchMapper small(QSize(800, 480), QSize(800, 480), QRect(0, 80, 800, 320), TouchMapper::Auto, frames);
+        QCOMPARE(small.sourceWidth(), 800);
+        QCOMPARE(small.sourceHeight(), 320);
+    }
+
+    // A panel that is a real digitizer of the screen's own shape stays the
+    // source, even when the head unit also offers a video config of its size.
+    void panelOfTheScreensShapeStaysThePanel()
+    {
+        const QList<QSize> frames{QSize(1280, 720), QSize(800, 480)};
+        // 800x480 screen showing 1200x720 of a 1280x720 frame: both 5:3.
+        const TouchMapper m(QSize(800, 480), QSize(1280, 720), QRect(40, 0, 1200, 720), TouchMapper::Auto, frames);
+        QCOMPARE(m.sourceWidth(), 800);
+        QCOMPARE(m.sourceHeight(), 480);
+        at(m, 400, 240, 640, 360);
+        // No margins: 5:3 against 16:9 is within the 10%.
+        const TouchMapper full(QSize(800, 480), QSize(1280, 720), QRect(0, 0, 1280, 720), TouchMapper::Auto, frames);
+        QCOMPARE(full.sourceWidth(), 800);
+        QCOMPARE(full.sourceHeight(), 480);
+    }
+
+    // A larger other config's panel: visible-area pixels until a touch lands
+    // past the visible area.
+    void largerPanelFromAnotherConfigGrows()
+    {
+        const QList<QSize> frames{QSize(1920, 1080), QSize(1280, 720)};
+        TouchMapper m(QSize(1920, 1080), QSize(1280, 720), QRect(0, 147, 1280, 426), TouchMapper::Auto, frames);
+        QCOMPARE(m.sourceWidth(), 1280);
+        QCOMPARE(m.sourceHeight(), 426);
+        QVERIFY(m.observe(1500, 300));
+        QCOMPARE(m.sourceWidth(), 1920);
+        QCOMPARE(m.sourceHeight(), 426);
+    }
+
+    // Without the list of configs nothing changes: the declared panel.
+    void otherConfigsUnknown()
+    {
+        const TouchMapper m = mapper(800, 480, 1920, 1080, 0, 440);
+        QCOMPARE(m.sourceWidth(), 800);
+        QCOMPARE(m.sourceHeight(), 480);
+    }
+
     void forcedPanel()
     {
         TouchMapper m = mapper(1280, 720, 1280, 720, 0, 245, TouchMapper::Panel);

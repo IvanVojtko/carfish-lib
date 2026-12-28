@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QList>
 #include <QPointF>
 #include <QRect>
 #include <QSize>
@@ -22,6 +23,12 @@ namespace carfish {
 //     reports visible-area pixels (SmartScreen Tcar: 1280x720 panel and frame,
 //     245 px height margin, touches stop at y 475). A touch past the visible
 //     area proves otherwise, and the axis grows to the panel;
+//   * a declared panel exactly the frame size of ANOTHER video config the head
+//     unit offers, and not of the visible area's shape (more than 10% off) ->
+//     the same copy, from a config that is not the one in use (Jeep Uconnect 5,
+//     Marelli IVI2020: an 800x480 panel, its smallest config, on a 1920x1080
+//     frame of which 1920x640 shows; touches come up to x 1525 and y 595).
+//     Visible-area pixels again, and a larger panel is grown to as above;
 //   * otherwise the declared panel, scaled onto the visible area (smaller or
 //     larger than the visible area alike).
 // A coordinate past the declared panel proves the panel too small, and that
@@ -41,7 +48,10 @@ public:
     };
 
     TouchMapper() = default;
-    TouchMapper(const QSize &panel, const QSize &frame, const QRect &visible, Source forced = Auto)
+    // otherFrames: the frame sizes of the head unit's video configs (the one
+    // in use may be among them, it is skipped).
+    TouchMapper(const QSize &panel, const QSize &frame, const QRect &visible, Source forced = Auto,
+                const QList<QSize> &otherFrames = QList<QSize>())
         : m_visible(visible.isValid() ? visible : QRect(QPoint(), frame))
         , m_declX(panel.width())
         , m_declY(panel.height())
@@ -64,6 +74,13 @@ public:
                 && aspectClose(m_declX, m_declY, visW, visH);
         m_srcX = source(m_declX, visW, frame.width(), visiblePixels, &m_growX);
         m_srcY = source(m_declY, visH, frame.height(), visiblePixels, &m_growY);
+        if (!visiblePixels && panel != frame && otherFrames.contains(panel)
+                && !aspectClose(m_declX, m_declY, visW, visH, 0.10)) {
+            m_srcX = visW;
+            m_srcY = visH;
+            m_growX = m_declX > visW;
+            m_growY = m_declY > visH;
+        }
     }
 
     bool isNull() const { return m_srcX <= 0 || m_srcY <= 0; }
@@ -119,14 +136,14 @@ private:
         return decl;
     }
 
-    // Two rectangles share an aspect ratio within ~1%.
-    static bool aspectClose(int aw, int ah, int bw, int bh)
+    // Two rectangles share an aspect ratio, within ~1% unless told otherwise.
+    static bool aspectClose(int aw, int ah, int bw, int bh, qreal within = 0.01)
     {
         if (ah <= 0 || bh <= 0)
             return false;
         const qreal a = qreal(aw) / ah;
         const qreal b = qreal(bw) / bh;
-        return qAbs(a - b) <= 0.01 * b;
+        return qAbs(a - b) <= within * b;
     }
 
     QRect m_visible;

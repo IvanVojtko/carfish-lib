@@ -194,6 +194,14 @@ The car reports coordinates in some source resolution that covers the
   245 px height margin, touches stop at y 475 — scaling 720 onto 475 put taps
   up to 160 px above the finger). If a touch on that axis lands past the
   visible area, the axis switches to the declared panel for the session;
+* a declared panel exactly the frame size of **another** video config the car
+  offers, and not of the visible area's shape (aspect ratio more than 10 % off)
+  → the same copy, taken from a config that is not the one in use; visible-area
+  pixels, map 1:1 (Jeep Uconnect 5, Marelli IVI2020: an 800×480 panel, its
+  smallest config, on a 1920×1080 frame of which 1920×640 shows — scaled by the
+  panel, taps near the left edge landed 56 px right and 74 px low, and worse
+  further out, until a far tap proved the panel too small). A larger such
+  panel is switched to like the frame-sized one;
 * otherwise the declared panel, scaled onto the visible area;
 * if a coordinate ever exceeds the declared panel, that axis switches to the
   visible area for the rest of the session.
