@@ -84,6 +84,41 @@ private slots:
         QCOMPARE(voice.last().first().toBool(), true);
     }
 
+    // An assistant opens and closes the microphone itself; the button, left
+    // to the application, changes nothing on its own.
+    void applicationOpensAndCloses()
+    {
+        Fixture f(this, false, 30000);
+        QVERIFY(f.ready());
+        QSignalSpy voice(&f.session, &Session::voiceRequested), started(&f.session, &Session::microphoneStarted),
+                stopped(&f.session, &Session::microphoneStopped);
+        QVERIFY(f.session.hasMicrophone());
+        f.press();
+        QCOMPARE(voice.size(), 1);
+        QVERIFY(f.requests().isEmpty());
+        QVERIFY(f.session.setMicrophone(true));
+        QVERIFY(f.session.setMicrophone(true)); // already open: nothing more is sent
+        QCOMPARE(f.requests(), (QList<bool>{true}));
+        f.answer();
+        QCOMPARE(started.size(), 1);
+        f.press();
+        QCOMPARE(f.requests(), (QList<bool>{true}));
+        QVERIFY(f.session.setMicrophone(false));
+        QCOMPARE(f.requests(), (QList<bool>{true, false}));
+        QCOMPARE(stopped.size(), 1);
+    }
+
+    void applicationMicrophoneIsLimitedToo()
+    {
+        Fixture f(this, false, 400);
+        QVERIFY(f.ready());
+        QSignalSpy stopped(&f.session, &Session::microphoneStopped);
+        QVERIFY(f.session.setMicrophone(true));
+        f.answer();
+        QVERIFY(stopped.wait(3000));
+        QCOMPARE(f.requests(), (QList<bool>{true, false}));
+    }
+
 private:
     struct Fixture {
         Fixture(TestSessionMicrophone *t, bool opens, int maxMs)

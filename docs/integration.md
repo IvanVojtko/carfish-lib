@@ -168,7 +168,7 @@ connect(session, &carfish::Session::certificateRefused, ids, &carfish::IdentityS
 | `mediaKey(action)` | `play`, `pause`, `play-pause`, `stop`, `next`, `prev`, `ff`, `rew` (`-long` suffix for long presses) | drive your media player (MPRIS) |
 | `navKey(action)` | `back`, `home`, `menu`, `up`, `down`, `left`, `right`, `select`, `rotary` | UI focus navigation |
 | `voiceRequested(bool)` | the voice button toggled the car microphone (always `true` with `Config::voiceKeyOpensMicrophone` off, which leaves the microphone closed) | start/stop a voice assistant |
-| `microphoneStarted(rate, ch)`, `microphoneData(pcm)`, `microphoneStopped()` | the car's microphone | record / recognise |
+| `microphoneStarted(rate, ch)`, `microphoneData(pcm)`, `microphoneStopped()` | the car's microphone | record / recognise; a voice assistant opens and closes it itself with `setMicrophone()` |
 | `phoneChannelReady()` | the car can show calls | push the current call with `updateCall()` |
 | `phoneAnswer()`, `phoneReject()` | call screen taps, CALL / ENDCALL buttons | drive telephony |
 | `energySource(electric, combustion)` | what the car runs on, once per session: both for a plug-in hybrid, neither when it does not say | chargers or petrol stations |

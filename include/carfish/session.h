@@ -171,6 +171,16 @@ public:
     void setScreenAdjust(const ScreenAdjust &adjust);
     ScreenAdjust screenAdjust() const { return m_adjust; }
 
+    // Opens or closes the car's microphone for the application itself: a voice
+    // assistant decides when it listens (after the voice button, and again
+    // when it has asked something back) and when it has heard enough. Works
+    // with Config::voiceKeyOpensMicrophone off, where the button only gives
+    // voiceRequested(true). The sound arrives as with the button
+    // (microphoneStarted() ... microphoneStopped()), and the microphone is
+    // still closed after Config::microphoneMaxMs. False when the head unit
+    // offers no microphone or the session is not running.
+    bool setMicrophone(bool open);
+    bool hasMicrophone() const { return m_micChannel >= 0; }
     // Tells the car whether the passkey/PIN it sent (bluetoothAuthenticationData())
     // matched the phone's own pairing. Sent once per authentication data, never
     // unasked, and only to head units of protocol 1.5 or newer; false when not

@@ -2933,6 +2933,16 @@ void Session::dispatchRelative(quint32 keycode, int delta)
     emit mediaKey(delta > 0 ? QStringLiteral("next") : QStringLiteral("prev"));
 }
 
+bool Session::setMicrophone(bool open)
+{
+    if (m_phase != Phase::Running || m_micChannel < 0)
+        return false;
+    if (open != m_micOn)
+        log(tr("application -> microphone %1").arg(open ? "on" : "off"));
+    requestMicrophone(open);
+    return true;
+}
+
 // Open or close the car microphone. On open we send MICROPHONE_REQUEST and arm
 // the receiver; PCM then arrives as DATA on the mic channel.
 void Session::requestMicrophone(bool on)
