@@ -65,6 +65,27 @@ static QString wppName(quint16 id)
     }
 }
 
+// A WPP status as the log shows it: the number on the wire and what it means.
+static QString wppStatus(int status)
+{
+    const char *name = nullptr;
+    switch (status) {
+    case wpp::STATUS_SUCCESS: name = "success"; break;
+    case wpp::STATUS_UNSOLICITED_MESSAGE: name = "unsolicited message"; break;
+    case wpp::STATUS_NO_COMPATIBLE_VERSION: name = "no compatible version"; break;
+    case wpp::STATUS_WIFI_INACCESSIBLE_CHANNEL: name = "WiFi channel not accessible"; break;
+    case wpp::STATUS_WIFI_INCORRECT_CREDENTIALS: name = "wrong WiFi credentials"; break;
+    case wpp::STATUS_PROJECTION_ALREADY_STARTED: name = "projection already started"; break;
+    case wpp::STATUS_WIFI_DISABLED: name = "WiFi disabled"; break;
+    case wpp::STATUS_WIFI_NOT_YET_STARTED: name = "WiFi not yet started"; break;
+    case wpp::STATUS_INVALID_HOST: name = "invalid host"; break;
+    case wpp::STATUS_NO_SUPPORTED_WIFI_CHANNELS: name = "no supported WiFi channels"; break;
+    case wpp::STATUS_INSTRUCT_USER_TO_CHECK_THE_PHONE: name = "check the phone"; break;
+    case wpp::STATUS_PHONE_WIFI_DISABLED: name = "phone WiFi disabled"; break;
+    case wpp::STATUS_WIFI_NETWORK_UNAVAILABLE: name = "WiFi network unavailable"; break;
+    }
+    return name ? QStringLiteral("%1 (%2)").arg(status).arg(QLatin1String(name)) : QString::number(status);
+}
 
 namespace carfish {
 
@@ -458,11 +479,23 @@ void WirelessSetup::handleMessage(quint16 id, const QByteArray &body)
         break;
     }
     case wpp::WIFI_START_RESPONSE:
-        // We don't initiate a start, so this is unexpected; record an endpoint
-        // if one is present, for robustness.
+        // The head unit's answer to our fallback prompt (a genuine phone never
+        // gets one). Its status goes into the log: a Jeep Uconnect 5 answered
+        // a prompt sent before it was ready with its endpoint and an error
+        // status, and then never gave its WiFi credentials. The endpoint is
+        // recorded all the same.
         {
             wpp::WifiStartResponse resp;
-            if (resp.ParseFromArray(body.constData(), body.size()) && !resp.ip_address().empty()) {
+            if (!resp.ParseFromArray(body.constData(), body.size())) {
+                qCWarning(lcWpp) << "malformed WPP message" << id;
+                return;
+            }
+            emit log(tr("head unit answered the prompt: status %1, %2")
+                         .arg(resp.has_status() ? wppStatus(resp.status()) : tr("none"),
+                              resp.ip_address().empty()
+                                  ? tr("no AAP server given")
+                                  : tr("AAP server %1:%2").arg(QString::fromStdString(resp.ip_address())).arg(resp.port())));
+            if (!resp.ip_address().empty()) {
                 m_host = QString::fromStdString(resp.ip_address());
                 m_port = quint16(resp.port());
                 m_haveEndpoint = true;

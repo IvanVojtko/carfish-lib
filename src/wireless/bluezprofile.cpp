@@ -13,6 +13,7 @@
 
 #include <cerrno>
 #include <fcntl.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 Q_LOGGING_CATEGORY(lcBt, "aap.bluetooth")
@@ -27,6 +28,21 @@ const QString BluezProfile::kAndroidAutoUuidReversed = QStringLiteral("669a0c20-
 
 static const QString kBluez = QStringLiteral("org.bluez");
 static const QString kProfilePath = QStringLiteral("/org/carfish/aawireless");
+
+// BlueZ's reason for a failed connect, in words for the person in the car
+// where it is one they can act on; the code stays in, for the log.
+static QString connectFailure(const QString &msg)
+{
+    QString text;
+    if (msg.contains(QLatin1String("br-connection-adapter-not-powered")))
+        text = QStringLiteral("Bluetooth is off on the phone");
+    else if (msg.contains(QLatin1String("br-connection-page-timeout")))
+        text = QStringLiteral("the car does not answer over Bluetooth");
+    else if (msg.contains(QLatin1String("br-connection-create-socket")))
+        text = QStringLiteral("the phone could not open the Android Auto channel "
+                              "(an earlier link to the car may still be open)");
+    return text.isEmpty() ? msg : QStringLiteral("%1: %2").arg(text, msg);
+}
 
 BluezProfile::BluezProfile(QObject *parent)
     : QObject(parent)
@@ -98,7 +114,7 @@ void BluezProfile::connectDevice(const QString &devicePath)
             const bool benign = low.contains(QLatin1String("already connected"))
                     || low.contains(QLatin1String("in progress"));
             if (!benign && m_fd < 0)
-                emit error(QStringLiteral("Bluetooth connect failed: %1").arg(msg));
+                emit error(QStringLiteral("Bluetooth connect failed: %1").arg(connectFailure(msg)));
         } else {
             emit log(QStringLiteral("ConnectProfile(%1): ok").arg(devicePath));
         }
@@ -186,8 +202,13 @@ void BluezProfile::onNewConnection(const QDBusObjectPath &device, const QDBusUni
     }
     qCInfo(lcBt) << "RFCOMM connection from" << device.path();
 
-    // QDBusUnixFileDescriptor owns its fd; take a private duplicate.
-    m_fd = ::dup(fd.fileDescriptor());
+    // QDBusUnixFileDescriptor owns its fd; take a private duplicate. Closed on
+    // exec: a plain dup() went to every program started while the link was up
+    // (an app opened from the car's launcher, most of all), and it kept the
+    // channel open for as long as it ran. The phone could then not open the
+    // channel again ("br-connection-create-socket" on every try, Jeep
+    // Uconnect 5) until the car dropped Bluetooth altogether.
+    m_fd = ::fcntl(fd.fileDescriptor(), F_DUPFD_CLOEXEC, 0);
     if (m_fd < 0) {
         emit error(QStringLiteral("cannot adopt RFCOMM socket"));
         return;
@@ -239,6 +260,10 @@ void BluezProfile::closeConnection()
         m_notifier = nullptr;
     }
     if (m_fd >= 0) {
+        // shutdown() ends the channel itself, whoever else still holds the
+        // socket (BlueZ keeps its own until it has handled the disconnect);
+        // close() alone only gives up our share of it.
+        ::shutdown(m_fd, SHUT_RDWR);
         ::close(m_fd);
         m_fd = -1;
     }
