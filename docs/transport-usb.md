@@ -92,6 +92,10 @@ FunctionFS directory and:
   length is a multiple of 512 is followed by a zero-length packet. The queue is
   capped at 8 MiB, and a write blocked for more than 8 s fails the session
   ("car stopped reading").
+* `stop()` first gives the car up to 500 ms to take what is queued, and 200 ms
+  to act on it: the last frame is the session's BYEBYE. Until 2027-01 the
+  writer was stopped with it still queued, so the phone vanished in the middle
+  of a session.
 * `close()` does not wake a blocked FunctionFS read, so threads are interrupted
   with a private real-time signal (`SIGRTMIN + 7`) before they are joined.
 * `takeStats()` reports bytes written, slow frames and the longest wait for the

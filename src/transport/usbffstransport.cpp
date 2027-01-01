@@ -40,6 +40,11 @@ static constexpr int kMaxPacket = 512;
 static constexpr qint64 kWriteStallMs = 8000;
 static constexpr qint64 kMaxQueuedBytes = 8 * 1024 * 1024;
 
+// stop(): how long the car gets to take what is still queued, and then to act
+// on the goodbye in it.
+static constexpr int kDrainMs = 500;
+static constexpr unsigned long kGoodbyeMs = 200;
+
 // Signal used only to knock the writer thread out of a blocked write() (it
 // returns EINTR). Installed without SA_RESTART and with an empty handler.
 static int interruptSignal() { return SIGRTMIN + 7; }
@@ -311,6 +316,19 @@ static void joinThread(QThread *&t, std::atomic<unsigned long> &tid)
 
 void UsbFfsTransport::stop()
 {
+    // The session's last messages (sound handed back, BYEBYE) were only queued:
+    // let the car have them before the link goes. Without this the writer was
+    // stopped with them still in the queue and the phone vanished in the middle
+    // of a session. Nothing to wait for on a link that already failed.
+    if (m_writer && m_active.load() && !m_dead.load()) {
+        if (m_writer->drain(kDrainMs)) {
+            // The car has the bytes, and the caller takes the gadget off the
+            // bus next: give it a moment to act on them first.
+            QThread::msleep(kGoodbyeMs);
+        } else {
+            qCWarning(lcFfs) << "the car did not take the last messages before the end";
+        }
+    }
     m_dead.store(true);
     m_watchdog.stop();
     if (m_writer) {
@@ -377,7 +395,7 @@ bool UsbFfsWriter::enqueue(const QByteArray &frame)
         return false;
     m_queue.enqueue(frame);
     m_queued += frame.size();
-    m_cond.wakeOne();
+    m_cond.wakeAll();
     return true;
 }
 
@@ -407,6 +425,19 @@ QString UsbFfsWriter::takeStats()
     return s;
 }
 
+bool UsbFfsWriter::drain(int timeoutMs)
+{
+    const qint64 until = monoMs() + timeoutMs;
+    QMutexLocker lock(&m_mutex);
+    while (!m_ended && (m_writing || !m_queue.isEmpty())) {
+        const qint64 left = until - monoMs();
+        if (left <= 0)
+            return false;
+        m_cond.wait(&m_mutex, static_cast<unsigned long>(left));
+    }
+    return !m_ended;
+}
+
 void UsbFfsWriter::shutdown()
 {
     m_running = false;
@@ -428,10 +459,18 @@ void UsbFfsWriter::run()
                 break;
             frame = m_queue.dequeue();
             m_queued -= frame.size();
+            m_writing = true;
         }
-        if (!writeFrame(frame))
+        const bool ok = writeFrame(frame);
+        QMutexLocker lock(&m_mutex);
+        m_writing = false;
+        m_cond.wakeAll(); // drain()
+        if (!ok)
             break;
     }
+    QMutexLocker lock(&m_mutex);
+    m_ended = true;
+    m_cond.wakeAll();
 }
 
 bool UsbFfsWriter::writeFrame(const QByteArray &frame)

@@ -22,6 +22,10 @@ microphone (opened only when wanted, closed again after the limit), and
 `tests/test_tcptransport.cpp` a head unit that stops answering without closing
 its connection, against one that is merely quiet.
 
+`tests/test_usbffstransport.cpp` runs the USB transport on named pipes instead of
+FunctionFS endpoints: what was written before `stop()` reaches the car, and a
+car that stopped reading does not hold `stop()` up.
+
 `tests/test_credentials.cpp` covers phone identities: a generated certificate
 passes `inspectCredentials()` (v3, RSA-2048, 30 years, key `0600`), PKCS#12 and
 encrypted-PEM imports round trip (and fail with a wrong password or a

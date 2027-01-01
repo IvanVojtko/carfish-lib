@@ -78,6 +78,9 @@ class UsbFfsWriter : public QThread
 public:
     explicit UsbFfsWriter(int fd) : m_fd(fd) {}
     bool enqueue(const QByteArray &frame); // false: queue over its limit
+    // Waits until everything queued is with the car. False: it was not within
+    // timeoutMs, or the link is gone.
+    bool drain(int timeoutMs);
     void shutdown();                       // stop, interrupting a blocked write
     qint64 blockedMs() const;              // how long the current write has been stuck
     qint64 queuedBytes();
@@ -103,6 +106,8 @@ private:
     QWaitCondition m_cond;
     QQueue<QByteArray> m_queue;
     qint64 m_queued = 0;
+    bool m_writing = false; // a frame is off the queue and not written yet
+    bool m_ended = false;   // run() returned: nothing queued goes out any more
     // since the last takeStats()
     qint64 m_bytes = 0;
     int m_slow = 0;      // frames that waited > 100 ms for the car

@@ -62,6 +62,12 @@ target_link_libraries(test_tcptransport carfish::lib Qt5::Network Qt5::Test)
 set_target_properties(test_tcptransport PROPERTIES AUTOMOC ON)
 add_test(NAME tcptransport COMMAND test_tcptransport)
 
+# The USB transport's last messages (named pipes stand in for the endpoints).
+add_executable(test_usbffstransport test_usbffstransport.cpp)
+target_link_libraries(test_usbffstransport carfish::lib Qt5::Test)
+set_target_properties(test_usbffstransport PROPERTIES AUTOMOC ON)
+add_test(NAME usbffstransport COMMAND test_usbffstransport)
+
 # MirrorLink: the wire helpers, and a session against a scripted car on the
 # loopback interface (test_mirrorlink_session.cpp).
 foreach(name mirrorlink_vnc mirrorlink_upnp mirrorlink_session)
