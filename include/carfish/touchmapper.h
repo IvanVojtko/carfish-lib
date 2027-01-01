@@ -31,6 +31,9 @@ namespace carfish {
 //     Visible-area pixels again, and a larger panel is grown to as above;
 //   * otherwise the declared panel, scaled onto the visible area (smaller or
 //     larger than the visible area alike).
+// A declared panel that is the frame turned on its side is read as the frame:
+// the head unit swapped width and height (Suzuki with a Bosch unit: a 480x800
+// panel on an 800x480 frame, touches up to x 790 and y 466).
 // A coordinate past the declared panel proves the panel too small, and that
 // axis falls back to the visible area. The result is clamped to the visible
 // area, so a stray report never lands in a margin.
@@ -53,8 +56,8 @@ public:
     TouchMapper(const QSize &panel, const QSize &frame, const QRect &visible, Source forced = Auto,
                 const QList<QSize> &otherFrames = QList<QSize>())
         : m_visible(visible.isValid() ? visible : QRect(QPoint(), frame))
-        , m_declX(panel.width())
-        , m_declY(panel.height())
+        , m_declX(upright(panel, frame).width())
+        , m_declY(upright(panel, frame).height())
         , m_forced(forced != Auto)
         , m_frame(forced == Frame)
     {
@@ -74,7 +77,7 @@ public:
                 && aspectClose(m_declX, m_declY, visW, visH);
         m_srcX = source(m_declX, visW, frame.width(), visiblePixels, &m_growX);
         m_srcY = source(m_declY, visH, frame.height(), visiblePixels, &m_growY);
-        if (!visiblePixels && panel != frame && otherFrames.contains(panel)
+        if (!visiblePixels && upright(panel, frame) != frame && otherFrames.contains(panel)
                 && !aspectClose(m_declX, m_declY, visW, visH, 0.10)) {
             m_srcX = visW;
             m_srcY = visH;
@@ -123,6 +126,11 @@ public:
 private:
     int visibleWidth() const { return qMax(1, m_visible.width()); }
     int visibleHeight() const { return qMax(1, m_visible.height()); }
+
+    static QSize upright(const QSize &panel, const QSize &frame)
+    {
+        return panel.transposed() == frame ? frame : panel;
+    }
 
     static int source(int decl, int vis, int frame, bool visiblePixels, bool *grow)
     {

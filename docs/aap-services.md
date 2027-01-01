@@ -203,6 +203,9 @@ The car reports coordinates in some source resolution that covers the
   further out, until a far tap proved the panel too small). A larger such
   panel is switched to like the frame-sized one;
 * otherwise the declared panel, scaled onto the visible area;
+* a declared panel that is the frame turned on its side counts as the frame in
+  all of this: the car swapped width and height (Suzuki, Bosch unit: a 480×800
+  panel on an 800×480 frame, touches up to x 790 and y 466);
 * if a coordinate ever exceeds the declared panel, that axis switches to the
   visible area for the rest of the session.
 

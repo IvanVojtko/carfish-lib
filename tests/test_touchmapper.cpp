@@ -238,6 +238,26 @@ private slots:
         QCOMPARE(m.sourceHeight(), 480);
     }
 
+    // Suzuki, Bosch head unit (protocol 1.2): an 800x480 frame without margins
+    // and a panel declared as 480x800. Touches are in the frame's pixels.
+    void panelTurnedOnItsSide()
+    {
+        TouchMapper m = mapper(480, 800, 800, 480, 0, 0);
+        QCOMPARE(m.sourceWidth(), 800);
+        QCOMPARE(m.sourceHeight(), 480);
+        at(m, 430, 166, 430, 166);
+        at(m, 784, 457, 784, 457);
+        QVERIFY(!m.observe(790, 466));
+        at(m, 30, 466, 30, 466);
+        // The user's "touch panel" setting means the same panel.
+        const TouchMapper forced = mapper(480, 800, 800, 480, 0, 0, TouchMapper::Panel);
+        at(forced, 784, 457, 784, 457);
+        // A portrait screen that says so is left alone.
+        const TouchMapper portrait = mapper(480, 800, 1080, 1920, 0, 0);
+        QCOMPARE(portrait.sourceWidth(), 480);
+        QCOMPARE(portrait.sourceHeight(), 800);
+    }
+
     void forcedPanel()
     {
         TouchMapper m = mapper(1280, 720, 1280, 720, 0, 245, TouchMapper::Panel);
