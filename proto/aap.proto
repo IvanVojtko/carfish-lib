@@ -633,6 +633,25 @@ message DrivingStatusData {
     optional int32 status = 1; // bitmask, 0 = unrestricted
 }
 
+// [xxo] The car's own position, WGS84. Field 1 (a timestamp) is not read by
+// Google's app either. Field 5 is the altitude in cm and is not read here:
+// cars give it above sea level, phones above the WGS84 ellipsoid, which a user
+// measured as about 50 m apart.
+message LocationData {
+    optional int32 latitude_e7 = 2;       // required
+    optional int32 longitude_e7 = 3;      // required
+    optional uint32 accuracy_e3 = 4;      // metres
+    optional int32 speed_e3 = 6;          // metres per second
+    optional int32 bearing_e6 = 7;        // degrees, clockwise from north
+}
+
+// [ybr] The car's own speed.
+message SpeedData {
+    optional int32 speed_e3 = 1;          // required, thousandths of a metre per second
+    optional bool cruise_engaged = 2;
+    optional int32 cruise_set_speed = 4;
+}
+
 // Fuel / energy level. For an electric car (supported_fuel_types has ELECTRIC)
 // fuel_level is the battery state-of-charge % and range is the remaining EV range.
 message FuelData {
@@ -643,6 +662,8 @@ message FuelData {
 
 // [ybc] HU -> phone; field number == sensor type
 message SensorBatch {
+    repeated LocationData location = 1;
+    repeated SpeedData speed = 3;
     repeated FuelData fuel = 6;
     repeated NightModeData night_mode = 10;
     repeated DrivingStatusData driving_status = 13;

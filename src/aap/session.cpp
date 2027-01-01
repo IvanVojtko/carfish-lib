@@ -19,6 +19,7 @@
 #include <QLoggingCategory>
 #include <QtEndian>
 
+#include <cmath>
 #include <time.h>
 
 Q_LOGGING_CATEGORY(lcAap, "aap.session")
@@ -1515,6 +1516,12 @@ void Session::onChannelOpened(ChannelInfo &ch, quint8 channel)
                 want << int(SENSOR_FUEL);
                 log(tr("requesting the car's fuel/energy sensor"));
             }
+            // The car's speed: it still counts where GPS doesn't (a tunnel).
+            if (m_sensorsAvailable.contains(int(SENSOR_SPEED)))
+                want << int(SENSOR_SPEED);
+            // Its position: often better than the phone's.
+            if (m_sensorsAvailable.contains(int(SENSOR_LOCATION)))
+                want << int(SENSOR_LOCATION);
             for (int type : want) {
                 SensorRequest req;
                 req.set_type(type);
@@ -3054,6 +3061,41 @@ void Session::onSensorBatch(const QByteArray &body)
         const int status = batch.driving_status(batch.driving_status_size() - 1).status();
         log(tr("driving status %1").arg(status));
         emit drivingStatus(status);
+    }
+    if (batch.location_size() > 0) {
+        const LocationData &l = batch.location(batch.location_size() - 1);
+        CarLocation loc;
+        loc.latitude = l.latitude_e7() / 1e7;
+        loc.longitude = l.longitude_e7() / 1e7;
+        if (l.has_accuracy_e3())
+            loc.accuracy = l.accuracy_e3() / 1000.0;
+        if (l.has_speed_e3())
+            loc.speed = qMax(0, l.speed_e3()) / 1000.0;
+        if (l.has_bearing_e6()) {
+            loc.bearing = std::fmod(l.bearing_e6() / 1e6, 360.0);
+            if (loc.bearing < 0)
+                loc.bearing += 360.0;
+        }
+        // 0, 0 is what a receiver without a fix reports.
+        const bool valid = l.has_latitude_e7() && l.has_longitude_e7()
+                && (l.latitude_e7() != 0 || l.longitude_e7() != 0)
+                && qAbs(loc.latitude) <= 90.0 && qAbs(loc.longitude) <= 180.0;
+        if (valid && !m_locationLogged) {
+            m_locationLogged = true;
+            log(tr("the car reports its position (%1, %2, %3)") // never the position itself
+                    .arg(loc.accuracy >= 0 ? tr("accuracy %1 m").arg(loc.accuracy, 0, 'f', 1) : tr("no accuracy"),
+                         loc.speed >= 0 ? tr("with speed") : tr("no speed"),
+                         loc.bearing >= 0 ? tr("with heading") : tr("no heading")));
+        }
+        if (valid)
+            emit carLocation(loc);
+    }
+    if (batch.speed_size() > 0 && batch.speed(batch.speed_size() - 1).has_speed_e3()) {
+        if (!m_speedLogged) {
+            m_speedLogged = true;
+            log(tr("the car reports its speed"));
+        }
+        emit carSpeed(batch.speed(batch.speed_size() - 1).speed_e3() / 1000.0);
     }
     if (batch.fuel_size() > 0) {
         const FuelData &f = batch.fuel(batch.fuel_size() - 1);

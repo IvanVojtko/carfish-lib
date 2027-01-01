@@ -24,6 +24,15 @@ namespace carfish {
 
 class Transport;
 
+// The car's own position in WGS84 degrees. What the car leaves out is -1.
+struct CarLocation {
+    double latitude = 0;
+    double longitude = 0;
+    double accuracy = -1; // metres
+    double speed = -1;    // metres per second
+    double bearing = -1;  // degrees clockwise from north, 0 to 360
+};
+
 // One Android Auto session from the phone's point of view:
 //   HU  VERSION_REQUEST        -> phone VERSION_RESPONSE (1.7, or 6.1 for newer HUs)
 //   HU  SSL records (client)   <-> phone SSL records (server)
@@ -224,6 +233,11 @@ signals:
     void phoneAnswer();
     void phoneReject();
     void phoneChannelReady(); // the HU opened its phone-status channel; push current call
+    // The car's own speed in metres per second (negative in reverse), as often
+    // as the car sends it. Only from cars that offer the sensor.
+    void carSpeed(double metresPerSecond);
+    // The car's own position, from cars that offer it and while it has one.
+    void carLocation(const carfish::CarLocation &location);
     // What the car runs on, once per session and before its channels open: both
     // for a plug-in hybrid, neither when the car does not say.
     void energySource(bool electric, bool combustion);
@@ -480,6 +494,8 @@ private:
     bool m_navRerouting = false;   // STATUS(REROUTING) sent, waiting for the new route
     bool m_navWantsImages = false; // cluster type IMAGE: legacy turn events carry a PNG
     int m_navImgW = 0, m_navImgH = 0;
+    bool m_locationLogged = false; // the first LOCATION reading was logged
+    bool m_speedLogged = false;    // the first SPEED reading was logged
     int m_fuelPct = -1;            // last FUEL sensor reading (EV: state of charge %)
     int m_fuelRangeKm = -1;        //   and remaining range
     bool m_forecastLogged = false;     // "why no forecast" logged once
@@ -537,3 +553,5 @@ private:
 };
 
 } // namespace carfish
+
+Q_DECLARE_METATYPE(carfish::CarLocation)

@@ -239,7 +239,15 @@ adjustment per car and show the car's own values next to it.
 Types: 1 location, 2 compass, 3 speed, 4 rpm, 5 odometer, 6 **fuel**,
 7 parking brake, 8 gear, 10 **night mode**, 13 **driving status**, 19 accel,
 20 gyro, 21 GPS satellites. The library requests driving status and night mode,
-and fuel when the car advertises it.
+and fuel, speed and location when the car advertises them.
+
+**Location.** `LocationData {2 latitude e7, 3 longitude e7, 4 accuracy mm,
+5 altitude cm, 6 speed mm/s, 7 bearing e6}`. WGS84 like the phone's GPS (1 to 3 m
+apart on the road, in a user's test), but the altitude is above sea level and
+the phone's above the ellipsoid (some 50 m apart there). No usable timestamp.
+
+**Speed.** `SpeedData {1 speed in mm/s (int32), 2 cruise engaged, 4 cruise set
+speed}`, the car's own, independent of GPS. Nearly every head unit in our logs offers it (not the SmartScreen Tcar).
 
 **Fuel / EV.** `FuelData {fuel_level %, range km, low_fuel_warning}`. The car is
 treated as electric only when `supported_fuel_types` lists ELECTRIC (10) and no

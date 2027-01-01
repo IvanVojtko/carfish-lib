@@ -56,6 +56,13 @@ target_link_libraries(test_session_microphone carfish::lib PkgConfig::CARFISHLIB
 set_target_properties(test_session_microphone PROPERTIES AUTOMOC ON)
 add_test(NAME session_microphone COMMAND test_session_microphone)
 
+# Which car sensors are asked for, and the car's speed.
+add_executable(test_session_sensors test_session_sensors.cpp scriptedheadunit.h)
+target_include_directories(test_session_sensors PRIVATE ${CARFISHLIB_PROTO_GEN})
+target_link_libraries(test_session_sensors carfish::lib PkgConfig::CARFISHLIB_DEPS Qt5::Test)
+set_target_properties(test_session_sensors PROPERTIES AUTOMOC ON)
+add_test(NAME session_sensors COMMAND test_session_sensors)
+
 # A head unit that vanishes without closing its TCP connection.
 add_executable(test_tcptransport test_tcptransport.cpp)
 target_link_libraries(test_tcptransport carfish::lib Qt5::Network Qt5::Test)

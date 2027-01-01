@@ -175,6 +175,8 @@ connect(session, &carfish::Session::certificateRefused, ids, &carfish::IdentityS
 | `phoneChannelReady()` | the car can show calls | push the current call with `updateCall()` |
 | `phoneAnswer()`, `phoneReject()` | call screen taps, CALL / ENDCALL buttons | drive telephony |
 | `energySource(electric, combustion)` | what the car runs on, once per session: both for a plug-in hybrid, neither when it does not say | chargers or petrol stations |
+| `carSpeed(metresPerSecond)` | the car's own speed, from cars that offer it; many times a second on some | position estimate without GPS |
+| `carLocation(CarLocation)` | the car's own position (latitude, longitude; accuracy, speed, bearing or -1), from cars that offer it | use it instead of the phone's GPS. Check it first: nothing says how old it is |
 | `energyStatus(pct, rangeKm, electric, low)` | the car's fuel / battery level | battery-at-arrival estimate |
 | `bluetoothPairingResponse(ok, alreadyPaired, carAddress)`, `bluetoothAuthenticationData(data)` | the car's answer to the phone's Bluetooth pairing request, the passkey it shows | `BluetoothPairer::attach()` |
 | `guidanceChannelKnown(bool)` | whether the navigation voice has a working channel of its own | if not, mix the voice into media audio |
