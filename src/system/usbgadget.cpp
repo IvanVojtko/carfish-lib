@@ -344,7 +344,9 @@ bool UsbGadgetWorker::waitForStart(QString *model, QString *serial)
                 || low.contains(QLatin1String("accessory")) || low.contains(QLatin1String("android_work"))
                 || low.contains(QLatin1String("gadget")) || low.contains(QLatin1String("configfs"))
                 || low.contains(QLatin1String("usb"));
-            if (!usb || low.contains(QLatin1String("wlan")) || low.contains(QLatin1String("conninfra")))
+            // charge_info_status: a Sony Xperia's battery line, every 5 s.
+            if (!usb || low.contains(QLatin1String("wlan")) || low.contains(QLatin1String("conninfra"))
+                || low.contains(QLatin1String("charge_info_status")))
                 continue;
             if (low.contains(QLatin1String("suspend_common")) || low.contains(QLatin1String("resume_common"))) {
                 ++kmsgSpam; // mtu3 runtime-PM chatter, just count it
@@ -374,6 +376,16 @@ bool UsbGadgetWorker::waitForStart(QString *model, QString *serial)
     // replug would; at most 3 times.
     QElapsedTimer configuredFor;
     int represents = 0;
+    // Without the start flag a car that asks looks just like one that never
+    // does, so the log must say when the flag can't be read.
+    int lastErrno = 0;
+    auto noteUnreadable = [&](const char *what, int err) {
+        if (err == lastErrno)
+            return;
+        lastErrno = err;
+        emit log(QStringLiteral("usb: cannot tell whether the car asks for Android Auto: %1 %2: %3")
+                     .arg(QLatin1String(what), QLatin1String(kAccessoryDev), QString::fromLocal8Bit(strerror(err))));
+    };
     while (!m_stop.load()) {
         if (diagTick.elapsed() >= 100) {
             diagTick.restart();
@@ -403,15 +415,18 @@ bool UsbGadgetWorker::waitForStart(QString *model, QString *serial)
         const int fd = ::open(kAccessoryDev, O_RDWR | O_CLOEXEC);
         if (fd < 0) {
             // Node not present yet (no cable / f_accessory not active). Wait.
+            noteUnreadable("open", errno);
             QThread::msleep(250);
             continue;
         }
         const int cur = ioctlStart(fd);
         if (cur < 0) {
+            noteUnreadable("ioctl on", errno);
             ::close(fd);
             QThread::msleep(250);
             continue;
         }
+        lastErrno = 0;
         if (!primed) {
             primed = true;
             prev = cur;
@@ -780,7 +795,7 @@ void UsbGadgetWorker::run()
     QString model, serial;
     if (!waitForStart(&model, &serial)) {
         if (!m_stop.load())
-            emit failed(QStringLiteral("the car did not start Android Auto — try replugging the USB cable"));
+            emit failed(QStringLiteral("the car did not start Android Auto — replug the USB cable; if that does not help, restart the car's screen"));
         restore();
         emit stopped();
         return;
