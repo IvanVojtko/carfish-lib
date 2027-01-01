@@ -62,9 +62,13 @@ Bluetooth HFP). The library opens MEDIA (48 kHz stereo S16LE) when the
 application supplies an `AudioStream`:
 
 1. channel open → SETUP{PCM} → CONFIG;
-2. AUDIO_FOCUS_REQUEST{GAIN} on the control channel;
+2. AUDIO_FOCUS_REQUEST{GAIN} on the control channel, `AudioStream::prepare()`
+   (`stop()` if the answer is no);
 3. when the focus state allows media (below): START, `AudioStream::start()`,
-   DATA chunks (2048 frames = 8192 bytes ≈ 42.7 ms at 48 kHz stereo);
+   DATA chunks (2048 frames = 8192 bytes ≈ 42.7 ms at 48 kHz stereo). Ahead of
+   the first PCM chunk go up to 3 of silence, at most a third of the ACK
+   window: a car that plays from the first chunk on would run dry, with a pop,
+   the first time a chunk is late;
 4. when it no longer does: `AudioStream::stop()`, STOP;
 5. at `shutdown()`: AUDIO_FOCUS_REQUEST{RELEASE} before BYEBYE_REQUEST.
 

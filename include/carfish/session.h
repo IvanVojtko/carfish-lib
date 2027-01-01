@@ -405,6 +405,7 @@ private:
     bool m_guidanceAvailable = false; //   this
     struct FocusRequest { int request; qint64 sentMs; };
     QVector<FocusRequest> m_focusPending; // not answered yet, oldest first
+    bool m_mediaPrepared = false;     // AudioStream::prepare() called, neither start() nor stop() yet
     bool m_mediaWantsFocus = false;   // media channel up: we hold (or asked for) GAIN
     bool m_focusRequested = false;    // some focus asked for and not released
     bool m_mediaFocus = false;        // the car lets media play
@@ -474,6 +475,7 @@ private:
     int m_audioSentSinceAck = 0;     // a car that refills plays (and acks) nothing for a while
     int m_rxSinceAudioAck = 0;       // ... but keeps talking (a stalled link doesn't)
     bool m_audioTrimmed = false;     // chunks were dropped since the target was set
+    bool m_audioCushionDue = false;  // silence goes ahead of the next media chunk
     QByteArray m_audioSilence;       // one chunk of silence, the size of the last one
     bool m_navRerouting = false;   // STATUS(REROUTING) sent, waiting for the new route
     bool m_navWantsImages = false; // cluster type IMAGE: legacy turn events carry a PNG

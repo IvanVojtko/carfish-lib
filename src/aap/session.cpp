@@ -1564,6 +1564,10 @@ void Session::onMediaConfig(ChannelInfo &ch, quint8 channel, const QByteArray &b
         // Ask for audio focus; streaming starts once the HU grants it.
         m_mediaWantsFocus = true;
         requestAudioFocus(AUDIO_FOCUS_GAIN);
+        if (!m_mediaFocus && !ch.started) {
+            m_mediaPrepared = true;
+            m_audio->prepare(ch.sampleRate, ch.channels);
+        }
         // A car that gave us focus before this may not say so again.
         applyMediaFocus();
         return;
@@ -2054,9 +2058,17 @@ void Session::onAudioFocus(const QByteArray &body)
         m_mediaLoss = m_mediaFocus ? MediaLoss::None : MediaLoss::Lost;
         m_guidanceFocus = false; // goes by m_mediaFocus
     }
+    if (m_mediaPrepared && !m_mediaFocus) {
+        // Refused: the phone may have its music back.
+        m_mediaPrepared = false;
+        m_audio->stop();
+    }
     applyMediaFocus();
     pumpGuidance();
 }
+
+// Silence ahead of each media stream, see sendAudio(): 128 ms at 48 kHz.
+static const int kAudioCushionChunks = 3;
 
 void Session::openMediaAudio(ChannelInfo &ch)
 {
@@ -2072,6 +2084,7 @@ void Session::openMediaAudio(ChannelInfo &ch)
                   aacAudioSpecificConfig(ch.sampleRate, ch.channels), false);
     ch.started = true;
     m_mediaReopen = false;
+    m_audioCushionDue = ch.codec == CODEC_PCM;
     resetAudioTrim();
 }
 
@@ -2083,6 +2096,7 @@ void Session::applyMediaFocus()
     if (!ch.configured || !m_mediaWantsFocus)
         return;
     if (m_mediaFocus && !ch.started) {
+        m_mediaPrepared = false;
         openMediaAudio(ch);
         QString error;
         if (!m_audio->start(ch.sampleRate, ch.channels, &error))
@@ -2094,6 +2108,7 @@ void Session::applyMediaFocus()
         // stream on the wire. The capture, and the player, never stopped.
         send(quint8(m_mediaAudioChannel), MEDIA_STOP, MediaStop().SerializeAsString());
         openMediaAudio(ch);
+        m_mediaGain.fadeIn();
     } else if (!m_mediaFocus && ch.started) {
         m_audio->stop();
         send(quint8(m_mediaAudioChannel), MEDIA_STOP, MediaStop().SerializeAsString());
@@ -2136,6 +2151,19 @@ void Session::sendAudio(const QByteArray &pcm, quint64)
     const bool rawPcm = ch.codec == CODEC_PCM;
     if (rawPcm && m_audioSilence.size() != pcm.size())
         m_audioSilence = QByteArray(pcm.size(), '\0');
+    if (m_audioCushionDue) {
+        // The phone's audio comes in uneven steps (40 ms, now and then 150),
+        // and a car that plays from the first chunk on runs dry in the longest
+        // one: a pop. Some silence ahead of it, out of the car's own window.
+        m_audioCushionDue = false;
+        const int cushion = qMin(kAudioCushionChunks, (ch.maxUnacked - ch.unacked) / 3);
+        for (int i = 0; i < cushion; ++i) {
+            ++ch.unacked;
+            ++ch.txFrames;
+            ++m_audioSentSinceAck;
+            sendMedia(quint8(m_mediaAudioChannel), MEDIA_DATA, monotonicUs(), m_audioSilence, true);
+        }
+    }
     const bool acking = m_audioLastAckMs && nowMs - m_audioLastAckMs < 1000;
     if (rawPcm && m_audioTargetMs > 0 && !m_audioTrimRefused && ch.sampleRate > 0 && ch.channels > 0) {
         const double chunkMs = 1000.0 * pcm.size() / (2 * ch.channels) / ch.sampleRate;

@@ -94,6 +94,11 @@ public:
 
     virtual bool start(int sampleRate, int channels, QString *error) = 0;
     virtual void stop() = 0;
+    // The session has asked the car for audio focus: start() with the same
+    // format follows when the car grants it (0 to 2 s), stop() when it does
+    // not. Emit no pcm() before start(). For a stream that needs time to get
+    // going, or that should go quiet on the phone by then.
+    virtual void prepare(int sampleRate, int channels) { Q_UNUSED(sampleRate) Q_UNUSED(channels) }
     // What is being captured, for the log (e.g. a PulseAudio source name).
     virtual QString describe() const { return QString(); }
     // Produce this codec from the next start() on; false if it can't (the

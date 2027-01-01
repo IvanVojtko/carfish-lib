@@ -90,7 +90,10 @@ Implement `carfish::AudioStream` to send media audio: signed 16-bit
 little-endian interleaved PCM at the rate and channel count passed to
 `start()` (normally 48 kHz stereo), in chunks of about 2048 frames, through
 `pcm()`. Pass `nullptr` instead to open no media audio channel. The session
-starts the stream when the car grants audio focus and stops it on loss. Carfish
+starts the stream when the car grants audio focus and stops it on loss. Between
+asking for focus and the answer (0 to 2 s) it calls `prepare()`, which a stream
+may use to get going and to silence the music on the phone. Start with audio
+that runs on: a gap right after the first chunks is a loud pop in the car. Carfish
 captures a PulseAudio monitor of a dedicated sink that the players are moved to
 (`src/media/audiosource.cpp`).
 

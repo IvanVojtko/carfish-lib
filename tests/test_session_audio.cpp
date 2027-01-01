@@ -28,7 +28,14 @@ public:
         chans = channels;
         return true;
     }
-    void stop() override { started = false; }
+    void stop() override { started = false; ++stops; }
+    void prepare(int sampleRate, int channels) override
+    {
+        ++prepares;
+        preparedBeforeStart = !started;
+        rate = sampleRate;
+        chans = channels;
+    }
     bool setCodec(AudioCodec c) override
     {
         if (c == AudioCodec::Aac && !m_aac)
@@ -39,6 +46,8 @@ public:
     void emitData(const QByteArray &d) { emit pcm(d, 0); }
 
     bool started = false;
+    bool preparedBeforeStart = false;
+    int prepares = 0, stops = 0;
     int rate = 0, chans = 0;
     AudioCodec codec = AudioCodec::Pcm;
 
@@ -115,6 +124,51 @@ private slots:
         QVERIFY(f.audio->codec == AudioCodec::Pcm);
     }
 
+    void preparedWhileTheCarDecides()
+    {
+        Fixture f(this, ::aap::CODEC_PCM, true);
+        QCOMPARE(setupType(f), int(::aap::CODEC_PCM));
+        configure(f);
+        QCOMPARE(f.audio->prepares, 1);
+        QCOMPARE(f.audio->rate, 48000);
+        QCOMPARE(f.audio->chans, 2);
+        QVERIFY(!f.audio->started);
+        focus(f, ::aap::AUDIO_FOCUS_STATE_GAIN);
+        QVERIFY(f.hu.runUntil([&] { return f.audio->started; }));
+        QVERIFY(f.audio->preparedBeforeStart);
+        QCOMPARE(f.audio->stops, 0);
+    }
+
+    void refusedFocusEndsThePreparation()
+    {
+        Fixture f(this, ::aap::CODEC_PCM, true);
+        QCOMPARE(setupType(f), int(::aap::CODEC_PCM));
+        configure(f);
+        focus(f, ::aap::AUDIO_FOCUS_STATE_LOSS);
+        QVERIFY(f.hu.runUntil([&] { return f.audio->stops == 1; }));
+        QVERIFY(!f.audio->started);
+        // Granted after all: started as usual, and not stopped twice.
+        focus(f, ::aap::AUDIO_FOCUS_STATE_GAIN);
+        QVERIFY(f.hu.runUntil([&] { return f.audio->started; }));
+        QCOMPARE(f.audio->stops, 1);
+    }
+
+    void silenceGoesAheadOfEachStream()
+    {
+        Fixture f(this, ::aap::CODEC_PCM, true);
+        QCOMPARE(setupType(f), int(::aap::CODEC_PCM));
+        configureAndFocus(f); // max unacked 8: a third of it is 2 chunks
+        const QByteArray pcm(8192, '\x01');
+        f.audio->emitData(pcm);
+        f.audio->emitData(pcm);
+        QCOMPARE(lastData(f), pcm);
+        const auto data = f.hu.received(kAudioChannel, ::aap::MEDIA_DATA);
+        QCOMPARE(data.size(), 4);
+        QCOMPARE(data.at(0).body.mid(8), QByteArray(8192, '\0'));
+        QCOMPARE(data.at(1).body.mid(8), QByteArray(8192, '\0'));
+        QCOMPARE(data.at(2).body.mid(8), pcm);
+    }
+
     void unansweredSetupIsLogged()
     {
         Fixture f(this, ::aap::CODEC_PCM, true);
@@ -175,16 +229,27 @@ private:
         return s.ParseFromArray(b.constData(), b.size()) ? s.type() : -1;
     }
 
-    static void configureAndFocus(Fixture &f)
+    // The car answers the setup; the session then asks for audio focus.
+    static void configure(Fixture &f)
     {
         ::aap::MediaConfig cfg;
         cfg.set_status(2);
         cfg.set_max_unacked(8);
         f.hu.send(kAudioChannel, ::aap::MEDIA_CONFIG, cfg.SerializeAsString());
         QVERIFY(f.hu.runUntil([&] { return !f.hu.received(0, ::aap::MSG_AUDIO_FOCUS_REQUEST).isEmpty(); }));
+    }
+
+    static void focus(Fixture &f, int state)
+    {
         ::aap::AudioFocusNotification n;
-        n.set_state(::aap::AUDIO_FOCUS_STATE_GAIN);
+        n.set_state(state);
         f.hu.send(0, ::aap::MSG_AUDIO_FOCUS_NOTIFICATION, n.SerializeAsString());
+    }
+
+    static void configureAndFocus(Fixture &f)
+    {
+        configure(f);
+        focus(f, ::aap::AUDIO_FOCUS_STATE_GAIN);
         QVERIFY(f.hu.runUntil([&] { return !f.hu.received(kAudioChannel, ::aap::MEDIA_START).isEmpty(); }));
     }
 

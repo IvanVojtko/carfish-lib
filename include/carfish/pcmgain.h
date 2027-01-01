@@ -16,6 +16,9 @@ public:
     static constexpr int kRampMs = 300; // for the whole way between 0 and 1
 
     void setTarget(double gain) { m_target = float(qBound(0.0, gain, 1.0)); }
+    // From silence up to the target, over the ramp: for a new stream that
+    // starts in the middle of the music.
+    void fadeIn() { m_gain = 0.0f; }
     double target() const { return double(m_target); }
     // Full volume, and not on the way anywhere: apply() would change nothing.
     bool isUnity() const { return m_gain >= 1.0f && m_target >= 1.0f; }

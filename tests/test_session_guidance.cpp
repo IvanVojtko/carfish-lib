@@ -295,12 +295,16 @@ private slots:
         // may stall).
         const int voiceStart = rig.hu.lastIndex(HeadUnit::Guidance, aap::MEDIA_START);
         const int voiceStop = rig.hu.lastIndex(HeadUnit::Guidance, aap::MEDIA_STOP);
-        int lowest = 6000, beforeStop = 0, last = 0;
+        int lowest = 6000, beforeStop = 0, last = 0, silent = 0;
         for (int i = 0; i < rig.hu.received.size(); ++i) {
             const Rx &r = rig.hu.received.at(i);
             if (r.channel != HeadUnit::Media || r.id != aap::MEDIA_DATA)
                 continue;
             last = HeadUnit::peak(r.body);
+            if (last == 0) {
+                ++silent; // ahead of each stream
+                continue;
+            }
             if (i < voiceStart)
                 QCOMPARE(last, 6000);
             else
@@ -311,6 +315,8 @@ private slots:
         QCOMPARE(lowest, 1200);
         QCOMPARE(beforeStop, 6000); // back up while the prompt was still open
         QCOMPARE(last, 6000);
+        // One chunk each: a third of the rig's ACK window of 4.
+        QCOMPARE(silent, rig.hu.count(HeadUnit::Media, aap::MEDIA_START));
         // A car that said LOSS may have closed the music's stream: a new one,
         // without the player noticing. Others are left alone.
         QCOMPARE(rig.hu.count(HeadUnit::Media, aap::MEDIA_START),
