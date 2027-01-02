@@ -35,6 +35,19 @@ namespace carfish {
 //   5. restores the gadget and restarts usb-moded on stop / cable unplug.
 //
 // The unprivileged app then drives AAP over ep1/ep2 (UsbFfsTransport).
+//
+// Two things a car must never be left with (docs/transport-usb.md, "A car
+// that stops asking"):
+//
+//   - Its AOA START answered and no accessory: the kernel says yes to the
+//     request whenever a car makes it, also while nobody waits for it, and a
+//     Bosch head unit (Suzuki) then never asked again. So a car that sets the
+//     phone up without asking gets the accessory anyway (signal unasked()),
+//     kept when the client reports that the car talks to it (carAnswered())
+//     and taken away again otherwise (retracted()).
+//   - The phone back as a plain USB device while the cable is still in: after
+//     a session it stays the accessory until the cable is pulled, as an
+//     Android phone does, and the next session takes over from there.
 
 class UsbGadgetWorker : public QThread
 {
@@ -46,11 +59,21 @@ public:
 
     void requestStop() { m_stop.store(true); }
     bool stopping() const { return m_stop.load(); }
+    // The client read something from the car on the accessory it was given.
+    void carAnswered() { m_answered.store(true); }
+    // False: put the normal USB back when stopped, cable in or not (the helper
+    // is going away). Default: stay the car's accessory while the cable is in.
+    void setKeepAccessory(bool keep) { m_keep.store(keep); }
 
 signals:
     void log(const QString &line);
     void startRequested(const QString &model, const QString &serial);
     void ready(const QString &ffsDir);
+    // The accessory is on the bus though the car did not ask for it just now.
+    // Nothing is known about the car yet: carAnswered() keeps the accessory,
+    // retracted() follows when that does not come in time.
+    void unasked(const QString &ffsDir);
+    void retracted(const QString &reason);
     void failed(const QString &reason);
     void stopped();
 
@@ -74,8 +97,13 @@ private:
     // Ask phase: make the car's GET_PROTOCOL be answered.
     void linkAskAccessory(const QString &gadget, const QString &config, const QString &udc);
 
-    // AOA START edge detection via /dev/usb_accessory ioctls.
-    bool waitForStart(QString *model, QString *serial);
+    // AOA START edge detection via /dev/usb_accessory ioctls. unaskedAfterMs:
+    // how long the car may have the phone set up without asking before the
+    // wait ends with TryUnasked (0: never, only the re-presents).
+    enum class Asked { No, Yes, TryUnasked };
+    Asked waitForStart(QString *model, QString *serial, int unaskedAfterMs);
+    // Before the gadget is touched: did the car ask while nobody waited?
+    void noteEarlierStart();
 
     // Build the 18d1:2d00 FunctionFS accessory gadget and bind it.
     bool buildAccessoryGadget(const QString &gadget, const QString &config, const QString &udc,
@@ -85,12 +113,23 @@ private:
 
     // Restore usb-moded's gadget.
     void restore();
+    // Take the accessory off the bus and out of the gadget; usb-moded stays
+    // stopped (the ask gadget comes next).
+    void leaveAccessory();
+    // Stopped with the cable in: leave the accessory where it is.
+    void park();
+    bool cableAttached() const;
 
     // Write the gadget's UDC file with a timeout (see writeUdc in the .cpp).
     bool setUdc(const QString &gadget, const QString &udc, const char *why);
     bool m_udcStuck = false;   // a UDC write of ours never returned
 
     std::atomic_bool m_stop{false};
+    std::atomic_bool m_answered{false};
+    std::atomic_bool m_keep{true};
+    bool m_askedEarlier = false; // the car's START was there before we waited
+    bool m_carKnown = false;     // the car asked for, or talked to, the accessory
+    bool m_askOurs = false;      // the ask gadget is ours alone (accessory function only)
 
     // Gadget bits we need to clean up.
     QString m_gadget;
@@ -120,7 +159,10 @@ public:
     QString deviceUser() const { return m_deviceUser; }
 
     void start();
-    void stop();
+    // keepAccessory: with the cable still in, stay the car's accessory until
+    // it is pulled (false: the normal USB is back when this returns).
+    void stop(bool keepAccessory = true);
+    void carAnswered();
     // A session is on (from start() until it stopped or failed).
     bool running() const { return m_worker && m_worker->isRunning(); }
 
@@ -128,6 +170,8 @@ signals:
     void log(const QString &line);
     void startRequested(const QString &model, const QString &serial);
     void ready(const QString &ffsDir);
+    void unasked(const QString &ffsDir);
+    void retracted(const QString &reason);
     void failed(const QString &reason);
     // A USB host (a car or a computer, not a plain charger) was just plugged
     // in while no wired session was running.
@@ -153,6 +197,13 @@ private:
     QString m_udcState;
     QElapsedTimer m_lastGadgetWork; // our own unbind/rebind look like replugs
 
+    // After a session the phone may still be the car's accessory: watch for
+    // the cable to go, then put the normal USB back.
+    void watchParked();
+    QTimer *m_parkPoll = nullptr;
+    int m_parkGone = 0;            // polls in a row without the car
+    QThread *m_unparker = nullptr;
+
     QString m_deviceUser = QStringLiteral("defaultuser");
     UsbGadgetWorker *m_worker = nullptr;
     // Workers that did not stop in time (blocked in the kernel); they delete
@@ -176,11 +227,16 @@ public:
 public slots:
     void Start(const QDBusMessage &message);
     void Stop(const QDBusMessage &message);
+    // The client read the car's first bytes from the accessory: after
+    // Unasked() this keeps it (see UsbGadgetWorker::unasked).
+    void CarAnswered(const QDBusMessage &message);
 
 signals:
     void CablePlugged();
     void CableUnplugged();
     void Ready(const QString &ffsDir);
+    void Unasked(const QString &ffsDir);
+    void Retracted(const QString &reason);
     void StartRequested(const QString &model, const QString &serial);
     void Failed(const QString &reason);
     void Log(const QString &line);

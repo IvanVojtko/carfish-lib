@@ -30,6 +30,44 @@ namespace gadgetutil {
 static const char *kGadgetRoot = "/sys/kernel/config/usb_gadget";
 static const char *kUdcClass = "/sys/class/udc";
 
+static QString g_testRoot;
+
+void setTestRoot(const QString &root)
+{
+    g_testRoot = root;
+}
+
+QString testRoot()
+{
+    return g_testRoot;
+}
+
+QString sysPath(const char *absolutePath)
+{
+    return g_testRoot + QLatin1String(absolutePath);
+}
+
+int scaledMs(int ms)
+{
+    return g_testRoot.isEmpty() ? ms : qMax(1, ms / 20);
+}
+
+// systemctl under a test root: only usb-moded, whose state is a file.
+static bool testService(const QStringList &args, bool *answer)
+{
+    if (g_testRoot.isEmpty())
+        return false;
+    const QString state = g_testRoot + QStringLiteral("/usb-moded");
+    const QString verb = args.value(0);
+    if (verb == QLatin1String("stop"))
+        writeStr(state, QStringLiteral("stopped"));
+    else if (verb == QLatin1String("start") || verb == QLatin1String("restart"))
+        writeStr(state, QStringLiteral("active"));
+    if (answer)
+        *answer = verb == QLatin1String("is-enabled") || readTrim(state) == QLatin1String("active");
+    return true;
+}
+
 bool writeFile(const QString &path, const QByteArray &data)
 {
     QFile f(path);
@@ -60,6 +98,11 @@ QString readTrim(const QString &path)
 
 void runCmd(const QString &program, const QStringList &args, int timeoutMs)
 {
+    if (!g_testRoot.isEmpty()) {
+        if (program == QLatin1String("systemctl"))
+            testService(args, nullptr);
+        return;
+    }
     QProcess p;
     p.start(program, args);
     p.waitForFinished(timeoutMs);
@@ -67,6 +110,8 @@ void runCmd(const QString &program, const QStringList &args, int timeoutMs)
 
 QString cmdOutput(const QString &program, const QStringList &args, int timeoutMs)
 {
+    if (!g_testRoot.isEmpty())
+        return QString();
     QProcess p;
     p.start(program, args);
     if (!p.waitForFinished(timeoutMs))
@@ -76,6 +121,9 @@ QString cmdOutput(const QString &program, const QStringList &args, int timeoutMs
 
 bool serviceActive(const QString &unit)
 {
+    bool answer = false;
+    if (testService({ QStringLiteral("is-active"), unit }, &answer))
+        return answer;
     QProcess p;
     p.start(QStringLiteral("systemctl"), { QStringLiteral("is-active"), QStringLiteral("--quiet"), unit });
     p.waitForFinished(5000);
@@ -84,6 +132,9 @@ bool serviceActive(const QString &unit)
 
 bool serviceEnabled(const QString &unit)
 {
+    bool answer = false;
+    if (testService({ QStringLiteral("is-enabled"), unit }, &answer))
+        return answer;
     QProcess p;
     p.start(QStringLiteral("systemctl"), { QStringLiteral("is-enabled"), QStringLiteral("--quiet"), unit });
     p.waitForFinished(5000);
@@ -123,7 +174,7 @@ UdcResult writeUdc(const QString &gadget, const QString &value, int timeoutMs, q
 
 QString findGadget()
 {
-    QDir root(QString::fromLatin1(kGadgetRoot));
+    QDir root(sysPath(kGadgetRoot));
     if (!root.exists())
         return QString();
     const QStringList entries = root.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
@@ -134,7 +185,7 @@ QString findGadget()
 
 QString firstUdc()
 {
-    QDir d(QString::fromLatin1(kUdcClass));
+    QDir d(sysPath(kUdcClass));
     const QStringList e = d.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::System);
     return e.isEmpty() ? QString() : e.first();
 }
@@ -153,7 +204,7 @@ QString firstConfig(const QString &gadget)
 QString udcState(const QString &udc)
 {
     return udc.isEmpty() ? QString()
-                         : readTrim(QStringLiteral("%1/%2/state").arg(QLatin1String(kUdcClass), udc));
+                         : readTrim(QStringLiteral("%1/%2/state").arg(sysPath(kUdcClass), udc));
 }
 
 QString usbRole()
@@ -172,7 +223,7 @@ QString selectedUsbType(const QString &usbTypeFile)
 
 QString usbPower()
 {
-    const QDir d(QStringLiteral("/sys/class/power_supply"));
+    const QDir d(sysPath("/sys/class/power_supply"));
     QStringList powered;
     for (const QString &name : d.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::System)) {
         const QString dir = d.filePath(name);
@@ -264,14 +315,27 @@ QStringList KernelUsbLog::take()
 static QMutex g_claimMutex;
 static const char *g_claimedBy = nullptr;
 static QElapsedTimer g_lastWork;
+static void (*g_unparkHook)() = nullptr;
 
-bool claim(const char *who)
+bool claim(const char *who, bool keepParked)
+{
+    void (*hook)() = nullptr;
+    {
+        QMutexLocker lock(&g_claimMutex);
+        if (g_claimedBy)
+            return false;
+        g_claimedBy = who;
+        hook = keepParked ? nullptr : g_unparkHook;
+    }
+    if (hook)
+        hook(); // with the claim held: nobody else touches the gadget meanwhile
+    return true;
+}
+
+void setUnparkHook(void (*hook)())
 {
     QMutexLocker lock(&g_claimMutex);
-    if (g_claimedBy)
-        return false;
-    g_claimedBy = who;
-    return true;
+    g_unparkHook = hook;
 }
 
 void release()

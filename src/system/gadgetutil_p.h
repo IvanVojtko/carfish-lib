@@ -37,6 +37,16 @@ enum class UdcResult { Ok, Failed, TimedOut };
 UdcResult writeUdc(const QString &gadget, const QString &value, int timeoutMs, qint64 *tookMs);
 bool udcStuck();
 
+// Tests run the gadget code against a directory of plain files. With a test
+// root set, every sysfs / configfs / dev path is looked up under it
+// (sysPath), systemctl is played by the file <root>/usb-moded ("active" or
+// "stopped"), nothing is mounted or chowned, and the long waits (scaledMs)
+// are cut to a twentieth. Set it before any gadget object exists.
+void setTestRoot(const QString &root);
+QString testRoot();
+QString sysPath(const char *absolutePath);
+int scaledMs(int ms);
+
 // The configfs gadget ("g1" when there is one), its first config and the
 // first USB device controller; empty when there is none.
 QString findGadget();
@@ -88,7 +98,13 @@ private:
 
 // One gadget session at a time. claim() is false while another one holds the
 // gadget; claimedBy() names it for the user ("Android Auto", "MirrorLink").
-bool claim(const char *who);
+//
+// A session may leave the phone switched after it ends: Android Auto stays
+// the car's accessory until the cable is out (usbgadget.cpp). Whoever claims
+// the gadget next gets the normal USB back first, through the unpark hook,
+// unless it says it takes what was left over itself (keepParked).
+bool claim(const char *who, bool keepParked = false);
+void setUnparkHook(void (*hook)());
 void release();
 QString claimedBy();
 // The sessions' own unbinds and rebinds look like a cable being replugged:

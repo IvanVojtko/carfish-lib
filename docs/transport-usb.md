@@ -63,8 +63,53 @@ Runs in the privileged helper (D-Bus `org.carfish.Usb1`, see
    resolves symlink targets against the process's working directory, so all
    links use **absolute** targets.
 6. Emit `Ready(ffsDir)`.
-7. **Restore** on `Stop()` or unplug: unbind, remove the accessory function,
-   restore the vendor / product ids, restart usb-moded.
+7. **Restore**: unbind, remove the accessory function, restore the vendor /
+   product ids, restart usb-moded. At once on `Stop()` when the cable is out or
+   the car never asked; otherwise when the cable is pulled (see below).
+
+### A car that stops asking
+
+The kernel's accessory driver answers a car's AOA requests at device level
+whenever its function exists in configfs (on most Android-based kernels from
+boot, elsewhere from the first session on): GET_PROTOCOL, the strings and
+START are all acknowledged, also on usb-moded's gadget with nobody waiting.
+Nothing follows, because re-enumerating as an accessory is left to userspace.
+An Android phone always follows up, so a car never sees a START that was
+acknowledged and led nowhere, except from us: whenever the phone is on the
+car's USB and no session is waiting.
+
+A Ford asks again on the next replug. A Bosch head unit (Suzuki) did not, in
+two days of logs: all four sessions that started were the ones where the car
+first saw the phone while a session was waiting; every attempt after it had
+seen the idle phone (the phone plugged in before the session was started, or a
+session ended with the cable in) got the phone configured and no START, over
+replugs and a phone restart, until the head unit was restarted with the cable
+out. That the unanswered START is the cause is a reading of those logs, not
+something seen on the wire. Three things follow from it:
+
+- **Stay the accessory while the cable is in.** After a session with the car,
+  `Stop()` leaves the gadget as `18d1:2d00` (usb-moded stopped, ep0 held) when
+  the bus is still attached, as an Android phone stays in accessory mode until
+  it is unplugged. The next `Start()` takes over from there and goes to the ask
+  phase without usb-moded's gadget ever appearing. When the bus has been "not
+  attached" for 3 s, the normal USB comes back. So does it when MirrorLink
+  claims the gadget or the helper exits. Not on phones whose own vendor id is
+  Google's (the ask gadget there is usb-moded's).
+- **Come unasked.** When the car has the phone configured for 10 s without a
+  START, the accessory gadget is built anyway and `Unasked(ffsDir)` is emitted
+  instead of `Ready`. The client opens the transport and calls `CarAnswered()`
+  at the car's first bytes; after 8 s without it the accessory is taken away
+  (`Retracted`), and the ask phase goes on with its three replug-like
+  reconnects. The wait is 3 s when the START flag was already up before the
+  gadget was touched (linking the accessory function clears it, so it is read
+  first): the car asked earlier and will not ask again. Cars that do ask are
+  there within a second of configuring the phone, so they never get this far.
+  Once per `Start()`.
+- **Say what the car did.** When the wait runs out, the log tells what the
+  accessory driver shows: GET_PROTOCOL wipes the strings of the session before
+  and the car's SEND_STRINGs set them, so "asked for the version and went no
+  further", "did not ask" and "named itself and sent no start" can be told
+  apart after a first session.
 
 UDC writes are given 5 s: on some kernels an unbind blocks in the kernel, and
 the helper must not hang with it. A worker that does not stop in time is

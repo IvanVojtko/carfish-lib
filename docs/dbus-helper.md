@@ -36,9 +36,12 @@ WiFi, it picks the session up from `/run/carfish-helper-wifi`.
 | Member | Kind | Description |
 |---|---|---|
 | `Start()` | method | Stop usb-moded, prepare the gadget, wait for the car's AOA START, build the FunctionFS accessory gadget. |
-| `Stop()` | method | Tear down and restore the normal gadget / usb-moded. |
+| `Stop()` | method | End the session. The normal gadget / usb-moded come back at once, or, after a session with the car and the cable still in, when the cable is pulled. |
+| `CarAnswered()` | method | The client read the car's first bytes. Keeps an accessory announced with `Unasked`. |
 | `StartRequested(s model, s serial)` | signal | The car sent AOA START. |
 | `Ready(s ffsDir)` | signal | Gadget bound; open `ffsDir` with `UsbFfsTransport`. |
+| `Unasked(s ffsDir)` | signal | The car configured the phone and sent no START; the accessory is bound all the same. Open `ffsDir` as for `Ready` and call `CarAnswered()` when the car speaks. |
+| `Retracted(s reason)` | signal | No `CarAnswered()` within 8 s of `Unasked`: the accessory is gone again, drop the transport. The helper goes on waiting for the car. |
 | `Failed(s reason)` | signal | This attempt failed. |
 | `CablePlugged()` | signal | A USB host (car or computer, not a charger) was plugged in while idle. |
 | `CableUnplugged()` | signal | The cable is gone (bus "not attached" for 3 s, outside our own switching). |

@@ -103,31 +103,165 @@ static QString restoreNativeVendor(const QString &gadget)
         .arg(native, cur);
 }
 
-// ---------------------------------------------------------------------------
-// UsbGadgetWorker
-// ---------------------------------------------------------------------------
+using LogFn = std::function<void(const QString &)>;
+
 // Bind (udc = controller name) or unbind (udc empty) the gadget with a 5 s
 // limit, logging slow or stuck writes. False when it failed or got stuck.
-bool UsbGadgetWorker::setUdc(const QString &gadget, const QString &udc, const char *why)
+static bool setUdcLogged(const QString &gadget, const QString &udc, const char *why, const LogFn &log, bool *stuck)
 {
     const QString what = udc.isEmpty() ? QStringLiteral("unbind") : QStringLiteral("bind");
     qint64 took = 0;
     const UdcResult r = writeUdc(gadget, udc, 5000, &took);
     if (r == UdcResult::TimedOut) {
-        m_udcStuck = true;
-        emit log(QStringLiteral("usb: UDC %1 (%2) is stuck in the kernel (no return after %3 ms); "
-                                "unplug the USB cable, or reboot the phone if that does not help")
-                     .arg(what, QLatin1String(why)).arg(took));
+        *stuck = true;
+        log(QStringLiteral("usb: UDC %1 (%2) is stuck in the kernel (no return after %3 ms); "
+                           "unplug the USB cable, or reboot the phone if that does not help")
+                .arg(what, QLatin1String(why)).arg(took));
         return false;
     }
     if (took > 1000)
-        emit log(QStringLiteral("usb: UDC %1 (%2) took %3 ms").arg(what, QLatin1String(why)).arg(took));
+        log(QStringLiteral("usb: UDC %1 (%2) took %3 ms").arg(what, QLatin1String(why)).arg(took));
     if (r == UdcResult::Failed) {
-        emit log(QStringLiteral("usb: UDC %1 (%2) failed (%3)")
-                     .arg(what, QLatin1String(why), udc.isEmpty() ? QStringLiteral("not bound?") : udc));
+        log(QStringLiteral("usb: UDC %1 (%2) failed (%3)")
+                .arg(what, QLatin1String(why), udc.isEmpty() ? QStringLiteral("not bound?") : udc));
         return false;
     }
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// The accessory gadget, and what it takes to undo it
+// ---------------------------------------------------------------------------
+namespace {
+struct AccessoryState
+{
+    QString gadget, config, udc, ffsDir;
+    int ep0 = -1;                 // open for as long as the accessory is bound
+    QByteArray savedVendor, savedProduct;
+    bool usbModedStopped = false;
+    bool udcStuck = false;
+};
+} // namespace
+
+// Off the bus and out of the gadget; usb-moded is not touched.
+static void takeDownAccessory(AccessoryState &s, const LogFn &log)
+{
+    // If the UDC is stuck in the kernel, skip the unbind (it would only queue
+    // behind it).
+    if (!s.udcStuck)
+        setUdcLogged(s.gadget, QString(), "restore", log, &s.udcStuck);
+    QThread::msleep(150);
+    if (s.ep0 >= 0) {
+        ::close(s.ep0); // releases FunctionFS so the mount can go
+        s.ep0 = -1;
+    }
+    if (!s.config.isEmpty())
+        ::unlink((s.gadget + QStringLiteral("/configs/") + s.config + QStringLiteral("/ffs.aa")).toLocal8Bit().constData());
+    if (!s.ffsDir.isEmpty() && testRoot().isEmpty())
+        ::umount2(s.ffsDir.toLocal8Bit().constData(), MNT_DETACH);
+    ::rmdir((s.gadget + QStringLiteral("/functions/ffs.aa")).toLocal8Bit().constData());
+    // Put identity back (belt and suspenders; usb-moded rewrites it on restart).
+    if (!s.savedVendor.isEmpty())
+        writeFile(s.gadget + QStringLiteral("/idVendor"), s.savedVendor);
+    if (!s.savedProduct.isEmpty())
+        writeFile(s.gadget + QStringLiteral("/idProduct"), s.savedProduct);
+    const QString fixed = restoreNativeVendor(s.gadget);
+    if (!fixed.isEmpty())
+        log(fixed);
+}
+
+// Hand the gadget back to usb-moded, which rebuilds its own charging/MTP mode.
+static void resumeUsbModed(AccessoryState &s, const LogFn &log)
+{
+    if (!s.usbModedStopped)
+        return;
+    runCmd(QStringLiteral("systemctl"), { QStringLiteral("restart"), QStringLiteral("usb-moded") });
+    s.usbModedStopped = false;
+    log(QStringLiteral("usb: restarted usb-moded"));
+}
+
+// A session that ended with the cable still in leaves the phone the car's
+// accessory, as an Android phone stays one until it is unplugged. Handing the
+// port back to usb-moded there made the phone arrive at the car as a plain
+// USB device once more; the car asked it for Android Auto, the kernel said
+// yes with nobody waiting, and a Bosch head unit (Suzuki) never asked again,
+// until it was restarted with the cable out. What is parked here is taken
+// over by the next session, or undone when the cable goes (UsbGadget) or
+// another gadget session wants the port (the claim's unpark hook).
+static QMutex g_parkMutex;
+static bool g_hasParked = false;
+static AccessoryState g_parked;
+static LogFn g_parkLog;
+
+static void setParked(const AccessoryState &s)
+{
+    QMutexLocker lock(&g_parkMutex);
+    g_parked = s;
+    g_hasParked = true;
+}
+
+static bool takeParked(AccessoryState *s)
+{
+    QMutexLocker lock(&g_parkMutex);
+    if (!g_hasParked)
+        return false;
+    *s = g_parked;
+    g_hasParked = false;
+    return true;
+}
+
+static bool hasParked()
+{
+    QMutexLocker lock(&g_parkMutex);
+    return g_hasParked;
+}
+
+// The caller holds the gadget claim.
+static void restoreParked()
+{
+    AccessoryState s;
+    if (!takeParked(&s))
+        return;
+    LogFn say;
+    {
+        QMutexLocker lock(&g_parkMutex);
+        say = g_parkLog;
+    }
+    if (!say)
+        say = [](const QString &l) { qInfo().noquote() << l; };
+    say(QStringLiteral("usb: the phone gets its normal USB back (it had stayed the car's accessory)"));
+    noteWork();
+    takeDownAccessory(s, say);
+    resumeUsbModed(s, say);
+    noteWork();
+}
+
+namespace {
+// The cable went while the phone was parked as an accessory.
+class Unparker : public QThread
+{
+public:
+    using QThread::QThread;
+
+protected:
+    void run() override
+    {
+        // Busy: a new session has the gadget and took the accessory over, or
+        // another gadget session undid it through the claim's hook.
+        if (!claim("Android Auto", true))
+            return;
+        restoreParked();
+        release();
+    }
+};
+} // namespace
+
+// ---------------------------------------------------------------------------
+// UsbGadgetWorker
+// ---------------------------------------------------------------------------
+bool UsbGadgetWorker::setUdc(const QString &gadget, const QString &udc, const char *why)
+{
+    return setUdcLogged(gadget, udc, why, [this](const QString &l) { emit log(l); }, &m_udcStuck);
 }
 
 UsbGadgetWorker::UsbGadgetWorker(const QString &deviceUser, QObject *parent)
@@ -146,7 +280,7 @@ UsbGadgetWorker::UsbGadgetWorker(const QString &deviceUser, QObject *parent)
 
 QString UsbGadgetWorker::findGadget()
 {
-    QDir root(QString::fromLatin1(kGadgetRoot));
+    QDir root(sysPath(kGadgetRoot));
     if (!root.exists())
         return QString();
     const QStringList entries = root.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
@@ -157,7 +291,7 @@ QString UsbGadgetWorker::findGadget()
 
 QString UsbGadgetWorker::firstUdc()
 {
-    QDir d(QString::fromLatin1(kUdcClass));
+    QDir d(sysPath(kUdcClass));
     const QStringList e = d.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::System);
     return e.isEmpty() ? QString() : e.first();
 }
@@ -182,10 +316,14 @@ QString UsbGadgetWorker::accessoryFunction(const QString &gadget)
             return fn;
     }
     // Create the instance (the kernel registers it on mkdir when f_accessory
-    // is built in).
+    // is built in). From here on the kernel answers a car's AOA requests at
+    // any time, session or not; where the function is there from boot (most
+    // Android-based kernels), it always did.
     const QString name = QStringLiteral("accessory.gs2");
-    if (QDir().mkpath(gadget + QStringLiteral("/functions/") + name))
+    if (QDir().mkpath(gadget + QStringLiteral("/functions/") + name)) {
+        emit log(QStringLiteral("usb: made the accessory function %1 (the phone had none until now)").arg(name));
         return name;
+    }
     return QString();
 }
 
@@ -206,9 +344,7 @@ void UsbGadgetWorker::linkAskAccessory(const QString &gadget, const QString &con
     const QString product = readTrim(gadget + QStringLiteral("/idProduct"));
     const bool bound = !readTrim(gadget + QStringLiteral("/UDC")).isEmpty();
     emit log(QStringLiteral("usb: gadget id %1:%2, %3")
-                 .arg(vendor, product,
-                      bound ? QStringLiteral("on the bus")
-                            : QStringLiteral("off the bus (usb-moded unbound it)")));
+                 .arg(vendor, product, bound ? QStringLiteral("on the bus") : QStringLiteral("off the bus")));
 
     QString fn, link;
     if (isGoogleVendor(vendor)) {
@@ -233,7 +369,8 @@ void UsbGadgetWorker::linkAskAccessory(const QString &gadget, const QString &con
         else
             emit log(QStringLiteral("usb: linked %1 so the car's GET_PROTOCOL is answered").arg(fn));
     }
-    if (!link.isEmpty() && QFileInfo::exists(link)) {
+    m_askOurs = !link.isEmpty() && QFileInfo::exists(link);
+    if (m_askOurs) {
         // Show the car ONLY the accessory interface while we wait. usb-moded's
         // charging mode is an empty mass-storage function (0AFE), and some head
         // units (Hyundai i30N: no AOA START in 5 tries) take a device with a
@@ -258,12 +395,17 @@ void UsbGadgetWorker::linkAskAccessory(const QString &gadget, const QString &con
 
 static int ioctlStart(int fd)
 {
+    if (!testRoot().isEmpty()) // a file with 0 or 1 in it
+        return readTrim(sysPath(kAccessoryDev)).toInt();
     const long r = ::ioctl(fd, ACCESSORY_IS_START_REQUESTED);
     return r < 0 ? -1 : int(r);
 }
 
 static QString ioctlString(int fd, unsigned long req)
 {
+    if (!testRoot().isEmpty())
+        return req == ACCESSORY_GET_STRING_MODEL ? readTrim(sysPath(kAccessoryDev) + QStringLiteral(".model"))
+                                                 : QString();
     char buf[256];
     ::memset(buf, 0, sizeof(buf));
     if (::ioctl(fd, req, buf) < 0)
@@ -278,7 +420,48 @@ static bool isAndroidAuto(const QString &model)
         || model == QLatin1String("Android Auto");
 }
 
-bool UsbGadgetWorker::waitForStart(QString *model, QString *serial)
+// The car's START can be there already when a session begins: the kernel
+// answers the AOA requests of any car the phone is plugged into, waited for
+// or not, and the accessory never came. Linking the accessory function for
+// the ask phase clears the flag, so look before the gadget is touched.
+void UsbGadgetWorker::noteEarlierStart()
+{
+    m_askedEarlier = false;
+    const int fd = ::open(sysPath(kAccessoryDev).toLocal8Bit().constData(), O_RDWR | O_CLOEXEC);
+    if (fd < 0)
+        return;
+    const int flag = ioctlStart(fd);
+    const QString model = ioctlString(fd, ACCESSORY_GET_STRING_MODEL);
+    ::close(fd);
+    if (flag != 1)
+        return;
+    const QString bus = readTrim(QStringLiteral("%1/%2/state").arg(sysPath(kUdcClass), m_udc));
+    m_askedEarlier = isAndroidAuto(model);
+    emit log(QStringLiteral("usb: a car asked for \"%1\" before Carfish was waiting (the phone said yes and "
+                            "never became its accessory); bus state now: %2")
+                 .arg(model, bus.isEmpty() ? QStringLiteral("unknown") : bus));
+}
+
+// The bus also reads "not attached" for the first tenths of a second after a
+// bind, before the car has reset the port: give it that long.
+bool UsbGadgetWorker::cableAttached() const
+{
+    const QString path = QStringLiteral("%1/%2/state").arg(sysPath(kUdcClass), m_udc);
+    QElapsedTimer t;
+    t.start();
+    for (;;) {
+        const QString st = readTrim(path);
+        if (st.isEmpty())
+            return false;
+        if (st != QLatin1String("not attached"))
+            return true;
+        if (t.elapsed() > 500)
+            return false;
+        QThread::msleep(50);
+    }
+}
+
+UsbGadgetWorker::Asked UsbGadgetWorker::waitForStart(QString *model, QString *serial, int unaskedAfterMs)
 {
     // Poll ACCESSORY_IS_START_REQUESTED for a 0->1 edge. GET_PROTOCOL clears
     // the flag and the host sends START right after, which is the edge we want.
@@ -292,8 +475,9 @@ bool UsbGadgetWorker::waitForStart(QString *model, QString *serial)
     sinceOpen.start();
     QElapsedTimer total;
     total.start();
-    const qint64 kMaxWaitMs = 90000;   // never loop forever; give up and report
-    const qint64 kStaleGraceMs = 6000; // accept a latched start after this if Android Auto
+    const qint64 kMaxWaitMs = scaledMs(90000);   // never loop forever; give up and report
+    const qint64 kStaleGraceMs = scaledMs(6000); // accept a latched start after this if Android Auto
+    const qint64 kPlainMs = scaledMs(10000);     // set up without a start: the car took us for a plain device
     auto accept = [&](int f, const char *via) -> bool {
         const QString m = ioctlString(f, ACCESSORY_GET_STRING_MODEL);
         const QString s = ioctlString(f, ACCESSORY_GET_STRING_SERIAL);
@@ -310,10 +494,10 @@ bool UsbGadgetWorker::waitForStart(QString *model, QString *serial)
     // state (attached / addressed / configured / suspended) and the kernel's
     // USB gadget lines (read live from /dev/kmsg; the ring buffer on these
     // phones only holds a couple of minutes, so it is gone by log-fetch time).
-    const QString udcState = QStringLiteral("%1/%2/state").arg(QLatin1String(kUdcClass), m_udc);
+    const QString udcState = QStringLiteral("%1/%2/state").arg(sysPath(kUdcClass), m_udc);
     QString lastState;
     QStringList stateTrail;
-    int kmsg = ::open("/dev/kmsg", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    int kmsg = testRoot().isEmpty() ? ::open("/dev/kmsg", O_RDONLY | O_NONBLOCK | O_CLOEXEC) : -1;
     if (kmsg >= 0)
         ::lseek(kmsg, 0, SEEK_END);
     int kmsgLines = 0, kmsgSpam = 0;
@@ -376,6 +560,32 @@ bool UsbGadgetWorker::waitForStart(QString *model, QString *serial)
     // replug would; at most 3 times.
     QElapsedTimer configuredFor;
     int represents = 0;
+    // What the car did in that time, as far as the accessory driver shows:
+    // the car's GET_PROTOCOL wipes the strings of the session before, its
+    // SEND_STRINGs set them, and only its START raises the flag.
+    bool modelKnown = false;
+    QString modelAtPrime, modelNow;
+    QElapsedTimer modelTick;
+    bool saidSilence = false;
+    auto silence = [&]() -> QString {
+        QString did;
+        if (!modelKnown)
+            did = QStringLiteral("what it asked the phone cannot be told");
+        else if (modelNow.isEmpty() && modelAtPrime.isEmpty())
+            did = QStringLiteral("it sent no accessory start (whether it asked for the phone's accessory protocol "
+                                 "version cannot be told)");
+        else if (modelNow.isEmpty())
+            did = QStringLiteral("it asked for the phone's accessory protocol version and went no further");
+        else if (modelNow == modelAtPrime)
+            did = QStringLiteral("it did not ask for the phone's accessory protocol version, as far as the phone "
+                                 "can tell");
+        else
+            did = QStringLiteral("it named \"%1\" and sent no start").arg(modelNow);
+        return QStringLiteral("usb: the car set the phone up as a plain USB device and has not started Android "
+                              "Auto in %1 s: %2")
+            .arg(configuredFor.elapsed() / 1000.0, 0, 'f', 1)
+            .arg(did);
+    };
     // Without the start flag a car that asks looks just like one that never
     // does, so the log must say when the flag can't be read.
     int lastErrno = 0;
@@ -394,14 +604,21 @@ bool UsbGadgetWorker::waitForStart(QString *model, QString *serial)
                 configuredFor.invalidate();
             } else if (!configuredFor.isValid()) {
                 configuredFor.start();
-            } else if (configuredFor.elapsed() > 10000 && represents < 3 && !m_udc.isEmpty()) {
+            } else if (unaskedAfterMs > 0 && configuredFor.elapsed() > unaskedAfterMs) {
+                // The caller comes to the car as an accessory without its start.
+                emit log(silence());
+                return Asked::TryUnasked;
+            } else if (configuredFor.elapsed() > kPlainMs && represents < 3 && !m_udc.isEmpty()) {
                 ++represents;
+                if (!saidSilence)
+                    emit log(silence());
+                saidSilence = true;
                 configuredFor.invalidate();
                 emit log(QStringLiteral("usb: the car set the phone up as a plain USB device without starting "
                                         "Android Auto in 10 s; reconnecting to it like a replug (%1 of 3)")
                              .arg(represents));
                 if (setUdc(m_gadget, QString(), "re-present for AOA")) {
-                    QThread::msleep(1500);
+                    QThread::msleep(scaledMs(1500));
                     setUdc(m_gadget, m_udc, "re-present for AOA");
                 }
                 lastState.clear(); // log the new bus states
@@ -410,9 +627,9 @@ bool UsbGadgetWorker::waitForStart(QString *model, QString *serial)
         }
         if (total.elapsed() > kMaxWaitMs) {
             emit log(QStringLiteral("usb: no Android Auto start within %1 s; giving up").arg(kMaxWaitMs / 1000));
-            return false;
+            return Asked::No;
         }
-        const int fd = ::open(kAccessoryDev, O_RDWR | O_CLOEXEC);
+        const int fd = ::open(sysPath(kAccessoryDev).toLocal8Bit().constData(), O_RDWR | O_CLOEXEC);
         if (fd < 0) {
             // Node not present yet (no cable / f_accessory not active). Wait.
             noteUnreadable("open", errno);
@@ -427,6 +644,13 @@ bool UsbGadgetWorker::waitForStart(QString *model, QString *serial)
             continue;
         }
         lastErrno = 0;
+        if (!primed || !modelTick.isValid() || modelTick.elapsed() > 500) {
+            modelNow = ioctlString(fd, ACCESSORY_GET_STRING_MODEL);
+            if (!primed)
+                modelAtPrime = modelNow;
+            modelKnown = true;
+            modelTick.start();
+        }
         if (!primed) {
             primed = true;
             prev = cur;
@@ -440,7 +664,7 @@ bool UsbGadgetWorker::waitForStart(QString *model, QString *serial)
             ::close(fd);
             prev = cur;
             if (ok)
-                return true;
+                return Asked::Yes;
         } else if (staleAtPrime && cur == 1 && sinceOpen.elapsed() > kStaleGraceMs) {
             // The flag was latched when we started and no fresh edge has come (the
             // gadget was already an accessory, so the car did not re-handshake).
@@ -449,16 +673,17 @@ bool UsbGadgetWorker::waitForStart(QString *model, QString *serial)
             const bool ok = accept(fd, "latched");
             ::close(fd);
             if (ok)
-                return true;
+                return Asked::Yes;
             staleAtPrime = false; // not Android Auto; fall back to edge detection
         } else {
             prev = cur;
             ::close(fd);
         }
         const bool fast = (cur == 1) || sinceOpen.elapsed() < 5000;
-        QThread::msleep(fast ? 2 : 250);
+        // (A test reads files where this asks the driver: less often.)
+        QThread::msleep(fast ? (testRoot().isEmpty() ? 2 : 10) : 250);
     }
-    return false;
+    return Asked::No;
 }
 
 // FunctionFS V2 descriptor + strings blobs (matches cargadgetd / ffs-test.c).
@@ -571,7 +796,7 @@ void UsbGadgetWorker::exposeEndpoints(const QString &ffsDir)
     for (const char *name : { "ep0", "ep1", "ep2" }) {
         const QString p = ffsDir + QLatin1Char('/') + QLatin1String(name);
         ::chmod(p.toLocal8Bit().constData(), 0660);
-        if (::chown(p.toLocal8Bit().constData(), uid_t(m_uid), gid_t(m_gid)) != 0)
+        if (testRoot().isEmpty() && ::chown(p.toLocal8Bit().constData(), uid_t(m_uid), gid_t(m_gid)) != 0)
             emit log(QStringLiteral("usb: chown %1: %2").arg(p, QString::fromLocal8Bit(strerror(errno))));
     }
 }
@@ -616,14 +841,16 @@ bool UsbGadgetWorker::buildAccessoryGadget(const QString &gadget, const QString 
     writeStr(gadget + QStringLiteral("/idProduct"), QStringLiteral("0x2d00"));
 
     // FunctionFS function instance + mount.
-    const QString dir = QString::fromLatin1(kDefaultFfsDir);
+    const QString dir = sysPath(kDefaultFfsDir);
     if (!QDir().mkpath(gadget + QStringLiteral("/functions/ffs.aa"))) {
         *err = QStringLiteral("mkdir functions/ffs.aa failed");
         return false;
     }
     QDir().mkpath(dir);
-    ::umount2(dir.toLocal8Bit().constData(), MNT_DETACH); // in case of a stale mount
-    if (::mount("aa", dir.toLocal8Bit().constData(), "functionfs", 0, nullptr) != 0) {
+    const bool real = testRoot().isEmpty(); // a test has plain files for the endpoints
+    if (real)
+        ::umount2(dir.toLocal8Bit().constData(), MNT_DETACH); // in case of a stale mount
+    if (!real || ::mount("aa", dir.toLocal8Bit().constData(), "functionfs", 0, nullptr) != 0) {
         // Already mounted with an ep0? Tolerate that; otherwise fail.
         if (!QFileInfo::exists(dir + QStringLiteral("/ep0"))) {
             *err = QStringLiteral("mount functionfs: %1").arg(QString::fromLocal8Bit(strerror(errno)));
@@ -672,41 +899,62 @@ bool UsbGadgetWorker::buildAccessoryGadget(const QString &gadget, const QString 
     return true;
 }
 
+static AccessoryState stateOf(const QString &gadget, const QString &config, const QString &udc,
+                              const QString &ffsDir, int ep0, const QByteArray &vendor, const QByteArray &product,
+                              bool usbModedStopped, bool udcStuck)
+{
+    AccessoryState s;
+    s.gadget = gadget;
+    s.config = config;
+    s.udc = udc;
+    s.ffsDir = ffsDir;
+    s.ep0 = ep0;
+    s.savedVendor = vendor;
+    s.savedProduct = product;
+    s.usbModedStopped = usbModedStopped;
+    s.udcStuck = udcStuck;
+    return s;
+}
+
 void UsbGadgetWorker::restore()
 {
     if (m_gadget.isEmpty())
         return;
     emit log(QStringLiteral("usb: restoring gadget"));
-    // Unbind and strip our FunctionFS additions. If the UDC is stuck in the
-    // kernel, skip the unbind (it would only queue behind it) but still put
-    // usb-moded back so normal USB returns once the kernel recovers.
-    if (!m_udcStuck)
-        setUdc(m_gadget, QString(), "restore");
-    QThread::msleep(150);
-    if (m_ep0 >= 0) {
-        ::close(m_ep0); // releases FunctionFS so the mount can go
-        m_ep0 = -1;
-    }
-    if (!m_config.isEmpty())
-        ::unlink((m_gadget + QStringLiteral("/configs/") + m_config + QStringLiteral("/ffs.aa")).toLocal8Bit().constData());
-    if (!m_ffsDir.isEmpty())
-        ::umount2(m_ffsDir.toLocal8Bit().constData(), MNT_DETACH);
-    ::rmdir((m_gadget + QStringLiteral("/functions/ffs.aa")).toLocal8Bit().constData());
-    // Put identity back (belt and suspenders; usb-moded rewrites it on restart).
-    if (!m_savedVendor.isEmpty())
-        writeFile(m_gadget + QStringLiteral("/idVendor"), m_savedVendor);
-    if (!m_savedProduct.isEmpty())
-        writeFile(m_gadget + QStringLiteral("/idProduct"), m_savedProduct);
-    const QString fixed = restoreNativeVendor(m_gadget);
-    if (!fixed.isEmpty())
-        emit log(fixed);
-    // Hand the gadget back to usb-moded, which rebuilds its own charging/MTP mode.
-    if (m_usbModedStopped) {
-        runCmd(QStringLiteral("systemctl"), { QStringLiteral("restart"), QStringLiteral("usb-moded") });
-        m_usbModedStopped = false;
-        emit log(QStringLiteral("usb: restarted usb-moded"));
-    }
+    // Unbind and strip our FunctionFS additions, then put usb-moded back (also
+    // when the UDC is stuck in the kernel, so that normal USB returns once the
+    // kernel recovers).
+    AccessoryState s = stateOf(m_gadget, m_config, m_udc, m_ffsDir, m_ep0, m_savedVendor, m_savedProduct,
+                               m_usbModedStopped, m_udcStuck);
+    const LogFn say = [this](const QString &l) { emit log(l); };
+    takeDownAccessory(s, say);
+    resumeUsbModed(s, say);
+    m_ep0 = -1;
+    m_usbModedStopped = false;
+    m_udcStuck = s.udcStuck;
     m_built = false;
+}
+
+void UsbGadgetWorker::leaveAccessory()
+{
+    AccessoryState s = stateOf(m_gadget, m_config, m_udc, m_ffsDir, m_ep0, m_savedVendor, m_savedProduct,
+                               m_usbModedStopped, m_udcStuck);
+    takeDownAccessory(s, [this](const QString &l) { emit log(l); });
+    m_ep0 = -1;
+    m_udcStuck = s.udcStuck;
+    m_ffsDir.clear();
+    m_built = false;
+}
+
+void UsbGadgetWorker::park()
+{
+    setParked(stateOf(m_gadget, m_config, m_udc, m_ffsDir, m_ep0, m_savedVendor, m_savedProduct,
+                      m_usbModedStopped, m_udcStuck));
+    m_ep0 = -1; // went with it
+    m_usbModedStopped = false;
+    m_built = false;
+    emit log(QStringLiteral("usb: the cable is still in: the phone stays the car's accessory until it is pulled, "
+                            "as an Android phone does (normal USB comes back then)"));
 }
 
 // True when the gadget is currently our 18d1:2d00 FunctionFS accessory, usually
@@ -730,7 +978,8 @@ void UsbGadgetWorker::resetLeftoverAccessory(const QString &gadget)
     QDir cfgRoot(gadget + QStringLiteral("/configs"));
     for (const QString &c : cfgRoot.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
         ::unlink((gadget + QStringLiteral("/configs/") + c + QStringLiteral("/ffs.aa")).toLocal8Bit().constData());
-    ::umount2(QString::fromLatin1(kDefaultFfsDir).toLocal8Bit().constData(), MNT_DETACH);
+    if (testRoot().isEmpty())
+        ::umount2(sysPath(kDefaultFfsDir).toLocal8Bit().constData(), MNT_DETACH);
     ::rmdir((gadget + QStringLiteral("/functions/ffs.aa")).toLocal8Bit().constData());
     const QString fixed = restoreNativeVendor(gadget);
     if (!fixed.isEmpty())
@@ -738,51 +987,80 @@ void UsbGadgetWorker::resetLeftoverAccessory(const QString &gadget)
     // usb-moded rebuilds its own charging/MTP gadget, which re-enumerates us to
     // the car as a normal Android device.
     runCmd(QStringLiteral("systemctl"), { QStringLiteral("restart"), QStringLiteral("usb-moded") });
-    QThread::msleep(1500);
+    QThread::msleep(scaledMs(1500));
 }
 
 void UsbGadgetWorker::run()
 {
     // The MirrorLink gadget rebuilds the same configfs gadget: one at a time.
-    if (!claim("Android Auto")) {
-        emit failed(QStringLiteral("the phone's USB is in use for %1; stop that first").arg(claimedBy()));
-        return;
+    // The claim is also held, briefly, while a parked accessory is undone
+    // after the cable went: wait that out.
+    QElapsedTimer claimWait;
+    claimWait.start();
+    while (!claim("Android Auto", true)) {
+        if (claimedBy() != QLatin1String("Android Auto") || claimWait.elapsed() > 12000 || m_stop.load()) {
+            emit failed(QStringLiteral("the phone's USB is in use for %1; stop that first").arg(claimedBy()));
+            return;
+        }
+        QThread::msleep(100);
     }
     struct Release { ~Release() { release(); } } releaseClaim;
-    m_gadget = findGadget();
-    if (m_gadget.isEmpty()) {
-        emit failed(QStringLiteral("no configfs USB gadget (/sys/kernel/config/usb_gadget)"));
-        return;
-    }
-    m_config = firstConfig(m_gadget);
-    m_udc = firstUdc();
-    if (m_config.isEmpty() || m_udc.isEmpty()) {
-        emit failed(QStringLiteral("gadget has no config or no UDC"));
-        return;
-    }
-    emit log(QStringLiteral("usb: gadget=%1 config=%2 udc=%3")
-                 .arg(QFileInfo(m_gadget).fileName(), m_config, m_udc));
 
-    // Recover from a leftover accessory gadget first, so the car re-handshakes.
-    if (gadgetIsAccessoryLeftover(m_gadget)) {
-        resetLeftoverAccessory(m_gadget);
-        m_config = firstConfig(m_gadget); // usb-moded may rebuild with a new config
+    // The phone may still be the car's accessory from the session before
+    // (see park()): take over from there. The car has not seen a plain phone
+    // in between, so it is asked afresh, the way a replug asks it.
+    AccessoryState parked;
+    if (takeParked(&parked)) {
+        m_gadget = parked.gadget;
+        m_config = parked.config;
+        m_udc = parked.udc;
+        m_ffsDir = parked.ffsDir;
+        m_ep0 = parked.ep0;
+        m_savedVendor = parked.savedVendor;
+        m_savedProduct = parked.savedProduct;
+        m_usbModedStopped = parked.usbModedStopped;
+        m_udcStuck = parked.udcStuck;
+        emit log(QStringLiteral("usb: gadget=%1 config=%2 udc=%3; the phone is still the car's accessory from the "
+                                "session before, leaving that to ask the car again")
+                     .arg(QFileInfo(m_gadget).fileName(), m_config, m_udc));
+        leaveAccessory();
+    } else {
+        m_gadget = findGadget();
+        if (m_gadget.isEmpty()) {
+            emit failed(QStringLiteral("no configfs USB gadget (/sys/kernel/config/usb_gadget)"));
+            return;
+        }
+        m_config = firstConfig(m_gadget);
         m_udc = firstUdc();
-    }
+        if (m_config.isEmpty() || m_udc.isEmpty()) {
+            emit failed(QStringLiteral("gadget has no config or no UDC"));
+            return;
+        }
+        emit log(QStringLiteral("usb: gadget=%1 config=%2 udc=%3")
+                     .arg(QFileInfo(m_gadget).fileName(), m_config, m_udc));
 
-    // usb-moded would rewrite the gadget back to charging/MTP; stop it for the
-    // whole session and hand the gadget back on teardown.
-    runCmd(QStringLiteral("modprobe"), { QStringLiteral("libcomposite") });
-    if (serviceActive(QStringLiteral("usb-moded"))) {
-        runCmd(QStringLiteral("systemctl"), { QStringLiteral("stop"), QStringLiteral("usb-moded") });
-        m_usbModedStopped = true;
-        emit log(QStringLiteral("usb: stopped usb-moded"));
-        QThread::msleep(300);
+        // Recover from a leftover accessory gadget first, so the car re-handshakes.
+        if (gadgetIsAccessoryLeftover(m_gadget)) {
+            resetLeftoverAccessory(m_gadget);
+            m_config = firstConfig(m_gadget); // usb-moded may rebuild with a new config
+            m_udc = firstUdc();
+        }
+
+        // usb-moded would rewrite the gadget back to charging/MTP; stop it for the
+        // whole session and hand the gadget back on teardown.
+        runCmd(QStringLiteral("modprobe"), { QStringLiteral("libcomposite") });
+        if (serviceActive(QStringLiteral("usb-moded"))) {
+            runCmd(QStringLiteral("systemctl"), { QStringLiteral("stop"), QStringLiteral("usb-moded") });
+            m_usbModedStopped = true;
+            emit log(QStringLiteral("usb: stopped usb-moded"));
+            QThread::msleep(scaledMs(300));
+        }
+        // An earlier session may have left our Google 18d1 vendor id behind.
+        const QString fixed = restoreNativeVendor(m_gadget);
+        if (!fixed.isEmpty())
+            emit log(fixed);
+        noteEarlierStart();
     }
-    // An earlier session may have left our Google 18d1 vendor id behind.
-    const QString fixed = restoreNativeVendor(m_gadget);
-    if (!fixed.isEmpty())
-        emit log(fixed);
     linkAskAccessory(m_gadget, m_config, m_udc);
     if (m_udcStuck) {
         emit failed(QStringLiteral("the phone's USB controller is stuck: unplug the cable and plug it back in"));
@@ -791,35 +1069,90 @@ void UsbGadgetWorker::run()
         return;
     }
 
-    emit log(QStringLiteral("usb: waiting for the car to start Android Auto (AOA)"));
-    QString model, serial;
-    if (!waitForStart(&model, &serial)) {
-        if (!m_stop.load())
-            emit failed(QStringLiteral("the car did not start Android Auto — replug the USB cable; if that does not help, restart the car's screen"));
-        restore();
-        emit stopped();
-        return;
-    }
-    emit startRequested(model, serial);
-    emit log(QStringLiteral("usb: AOA start model=\"%1\"").arg(model));
+    // A car that has the phone set up and does not ask gets the accessory
+    // anyway, once: after 10 s, or after 3 s when its START was there before
+    // we waited (it will not send another; cars that do ask are there within
+    // a second of setting the phone up). Only where the ask gadget is ours:
+    // on a phone whose own vendor id is Google's the config is usb-moded's,
+    // and a START left from before is honoured in waitForStart instead.
+    bool mayComeUnasked = m_askOurs;
+    const int kAnswerMs = scaledMs(8000);
+    for (;;) {
+        emit log(QStringLiteral("usb: waiting for the car to start Android Auto (AOA)"));
+        QString model, serial;
+        const Asked asked = waitForStart(&model, &serial,
+                                         !mayComeUnasked ? 0 : scaledMs(m_askedEarlier ? 3000 : 10000));
+        if (asked == Asked::No) {
+            if (!m_stop.load())
+                emit failed(QStringLiteral("the car did not start Android Auto — replug the USB cable; if that "
+                                           "does not help, restart the car's screen with the cable out, and plug "
+                                           "it in once Carfish is waiting for the car"));
+            restore();
+            emit stopped();
+            return;
+        }
+        const bool unasked = asked == Asked::TryUnasked;
+        if (unasked) {
+            emit log(QStringLiteral("usb: coming to the car as an Android Auto accessory without its start request"));
+        } else {
+            m_carKnown = true;
+            emit startRequested(model, serial);
+            emit log(QStringLiteral("usb: AOA start model=\"%1\"").arg(model));
+        }
 
-    QString ffsDir, err;
-    if (!buildAccessoryGadget(m_gadget, m_config, m_udc, &ffsDir, &err)) {
-        emit log(QStringLiteral("usb: accessory switch failed: %1").arg(err));
-        emit failed(QStringLiteral("usb: build accessory gadget: %1").arg(err));
-        restore();
-        emit stopped();
-        return;
+        QString ffsDir, err;
+        if (!buildAccessoryGadget(m_gadget, m_config, m_udc, &ffsDir, &err)) {
+            emit log(QStringLiteral("usb: accessory switch failed: %1").arg(err));
+            emit failed(QStringLiteral("usb: build accessory gadget: %1").arg(err));
+            restore();
+            emit stopped();
+            return;
+        }
+        m_ffsDir = ffsDir;
+        emit log(QStringLiteral("usb: bound 18d1:2d00 FunctionFS gadget on %1").arg(m_udc));
+        if (!unasked) {
+            emit ready(ffsDir);
+            break;
+        }
+
+        // Unasked: it stays only if the car talks to it.
+        mayComeUnasked = false;
+        m_answered.store(false);
+        emit this->unasked(ffsDir);
+        QElapsedTimer answerWait;
+        answerWait.start();
+        while (!m_stop.load() && !m_answered.load() && answerWait.elapsed() < kAnswerMs)
+            QThread::msleep(20);
+        if (m_stop.load())
+            break;
+        if (m_answered.load()) {
+            m_carKnown = true;
+            emit log(QStringLiteral("usb: the car talks to the accessory: Android Auto without its start request"));
+            break;
+        }
+        emit log(QStringLiteral("usb: the car said nothing to the accessory in %1 s; taking it away and asking "
+                                "the car again").arg(kAnswerMs / 1000.0, 0, 'g', 2));
+        emit retracted(QStringLiteral("the car did not talk to the accessory"));
+        QThread::msleep(scaledMs(400)); // the client lets go of the endpoints
+        leaveAccessory();
+        linkAskAccessory(m_gadget, m_config, m_udc);
+        if (m_udcStuck) {
+            emit failed(QStringLiteral("the phone's USB controller is stuck: unplug the cable and plug it back in"));
+            restore();
+            emit stopped();
+            return;
+        }
     }
-    m_ffsDir = ffsDir;
-    emit log(QStringLiteral("usb: bound 18d1:2d00 FunctionFS gadget on %1").arg(m_udc));
-    emit ready(ffsDir);
 
     // Hold the gadget alive (ep0 open) until stop is requested.
     while (!m_stop.load())
-        QThread::msleep(200);
+        QThread::msleep(scaledMs(200));
 
-    restore();
+    // With the cable still in, stay what the car knows us as (see park()).
+    if (m_built && m_carKnown && m_askOurs && m_keep.load() && !m_udcStuck && cableAttached())
+        park();
+    else
+        restore();
     emit stopped();
 }
 
@@ -834,13 +1167,18 @@ UsbGadget::UsbGadget(QObject *parent)
     // from a stop/teardown or a stuck attempt were lost from the app's log.
     connect(this, &UsbGadget::log, this, [](const QString &l) { qInfo().noquote() << l; });
     connect(this, &UsbGadget::failed, this, [](const QString &r) { qWarning().noquote() << "usb: failed:" << r; });
+    {
+        QMutexLocker lock(&g_parkMutex);
+        g_parkLog = [this](const QString &l) { emit log(l); };
+    }
+    setUnparkHook(&restoreParked);
     setupCableWatch();
     // On helper startup, recover daily USB if a previous session was interrupted
     // (e.g. the helper was restarted by a package upgrade) and left the gadget as
     // our 18d1:2d00 accessory. Done after the event loop starts so it never
     // blocks D-Bus registration.
     QTimer::singleShot(0, this, [this] {
-        const QString root = QStringLiteral("/sys/kernel/config/usb_gadget");
+        const QString root = sysPath(kGadgetRoot);
         const QStringList gs = QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
         if (gs.isEmpty())
             return;
@@ -870,7 +1208,8 @@ UsbGadget::UsbGadget(QObject *parent)
         QThread::msleep(150);
         for (const QString &c : QDir(g + QStringLiteral("/configs")).entryList(QDir::Dirs | QDir::NoDotAndDotDot))
             ::unlink((g + QStringLiteral("/configs/") + c + QStringLiteral("/ffs.aa")).toLocal8Bit().constData());
-        ::umount2(QStringLiteral("/dev/usb-ffs/aa").toLocal8Bit().constData(), MNT_DETACH);
+        if (testRoot().isEmpty())
+            ::umount2(sysPath(kDefaultFfsDir).toLocal8Bit().constData(), MNT_DETACH);
         ::rmdir((g + QStringLiteral("/functions/ffs.aa")).toLocal8Bit().constData());
         const QString fixed = restoreNativeVendor(g);
         if (!fixed.isEmpty())
@@ -881,7 +1220,19 @@ UsbGadget::UsbGadget(QObject *parent)
 
 UsbGadget::~UsbGadget()
 {
-    stop();
+    // Going away: nothing may stay switched, cable in or not.
+    stop(false);
+    if (m_unparker)
+        m_unparker->wait(15000);
+    if (hasParked() && claim("Android Auto", true)) {
+        restoreParked();
+        release();
+    }
+    setUnparkHook(nullptr);
+    {
+        QMutexLocker lock(&g_parkMutex);
+        g_parkLog = nullptr;
+    }
     if (m_uevent >= 0)
         ::close(m_uevent);
 }
@@ -908,18 +1259,60 @@ void UsbGadget::start()
     }
     m_lastGadgetWork.restart();
     m_worker = new UsbGadgetWorker(m_deviceUser, this);
-    connect(m_worker, &QThread::finished, this, [this] { m_lastGadgetWork.restart(); });
+    connect(m_worker, &QThread::finished, this, [this] {
+        m_lastGadgetWork.restart();
+        watchParked();
+    });
     connect(m_worker, &UsbGadgetWorker::log, this, &UsbGadget::log);
     connect(m_worker, &UsbGadgetWorker::startRequested, this, &UsbGadget::startRequested);
     connect(m_worker, &UsbGadgetWorker::ready, this, &UsbGadget::ready);
+    connect(m_worker, &UsbGadgetWorker::unasked, this, &UsbGadget::unasked);
+    connect(m_worker, &UsbGadgetWorker::retracted, this, &UsbGadget::retracted);
     connect(m_worker, &UsbGadgetWorker::failed, this, &UsbGadget::failed);
     m_worker->start();
 }
 
-void UsbGadget::stop()
+void UsbGadget::carAnswered()
+{
+    if (m_worker)
+        m_worker->carAnswered();
+}
+
+// The phone stayed the car's accessory after a session: when the cable goes
+// (the bus "not attached" for 3 s; nothing of ours rebinds meanwhile), the
+// normal USB comes back. A new session takes the accessory over before that.
+void UsbGadget::watchParked()
+{
+    if (!hasParked())
+        return;
+    if (!m_parkPoll) {
+        m_parkPoll = new QTimer(this);
+        m_parkPoll->setInterval(scaledMs(1000));
+        connect(m_parkPoll, &QTimer::timeout, this, [this] {
+            if (!hasParked()) {
+                m_parkPoll->stop();
+                return;
+            }
+            m_parkGone = udcState() == QLatin1String("not attached") ? m_parkGone + 1 : 0;
+            if (m_parkGone < 3 || (m_unparker && m_unparker->isRunning()))
+                return;
+            m_parkPoll->stop();
+            m_lastGadgetWork.restart();
+            delete m_unparker;
+            m_unparker = new Unparker(this);
+            connect(m_unparker, &QThread::finished, this, [this] { m_lastGadgetWork.restart(); });
+            m_unparker->start();
+        });
+    }
+    m_parkGone = 0;
+    m_parkPoll->start();
+}
+
+void UsbGadget::stop(bool keepAccessory)
 {
     if (!m_worker)
         return;
+    m_worker->setKeepAccessory(keepAccessory);
     m_worker->requestStop();
     if (!m_worker->wait(8000)) {
         // Deleting a running QThread aborts the whole helper (and a crash left
@@ -951,10 +1344,10 @@ void UsbGadget::stop()
 
 void UsbGadget::setupCableWatch()
 {
-    const QStringList udcs = QDir(QString::fromLatin1(kUdcClass)).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    const QStringList udcs = QDir(sysPath(kUdcClass)).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
     if (udcs.isEmpty())
         return;
-    m_udcState = readTrim(QStringLiteral("%1/%2/state").arg(QLatin1String(kUdcClass), udcs.first()));
+    m_udcState = readTrim(QStringLiteral("%1/%2/state").arg(sysPath(kUdcClass), udcs.first()));
     m_uevent = ::socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, NETLINK_KOBJECT_UEVENT);
     if (m_uevent < 0) {
         qWarning() << "usb: cable watch: no uevent socket:" << strerror(errno);
@@ -1022,10 +1415,10 @@ bool UsbGadget::busy() const
 
 QString UsbGadget::udcState() const
 {
-    const QStringList udcs = QDir(QString::fromLatin1(kUdcClass)).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    const QStringList udcs = QDir(sysPath(kUdcClass)).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
     if (udcs.isEmpty())
         return QString();
-    return readTrim(QStringLiteral("%1/%2/state").arg(QLatin1String(kUdcClass), udcs.first()));
+    return readTrim(QStringLiteral("%1/%2/state").arg(sysPath(kUdcClass), udcs.first()));
 }
 
 // Our own sessions unbind/rebind the controller, which looks just like a replug.
@@ -1080,6 +1473,8 @@ UsbGadgetAdaptor::UsbGadgetAdaptor(UsbGadget *usb, const QDBusConnection &bus)
         m_usb->stop();
     });
     connect(m_usb, &UsbGadget::ready, this, &UsbGadgetAdaptor::Ready);
+    connect(m_usb, &UsbGadget::unasked, this, &UsbGadgetAdaptor::Unasked);
+    connect(m_usb, &UsbGadget::retracted, this, &UsbGadgetAdaptor::Retracted);
     connect(m_usb, &UsbGadget::startRequested, this, &UsbGadgetAdaptor::StartRequested);
     connect(m_usb, &UsbGadget::failed, this, &UsbGadgetAdaptor::Failed);
     connect(m_usb, &UsbGadget::log, this, &UsbGadgetAdaptor::Log);
@@ -1105,6 +1500,16 @@ void UsbGadgetAdaptor::Start(const QDBusMessage &message)
         return;
     }
     m_usb->start();
+}
+
+void UsbGadgetAdaptor::CarAnswered(const QDBusMessage &message)
+{
+    if (!callerAllowed(m_bus, message))
+        return;
+    // Only the session's own client knows what the car said.
+    if (watchesOther(m_client, message))
+        return;
+    m_usb->carAnswered();
 }
 
 void UsbGadgetAdaptor::Stop(const QDBusMessage &message)

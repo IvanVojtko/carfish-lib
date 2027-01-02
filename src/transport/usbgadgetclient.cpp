@@ -17,6 +17,8 @@ UsbGadgetClient::UsbGadgetClient(QObject *parent, const QString &service)
 {
     QDBusConnection bus = QDBusConnection::systemBus();
     bus.connect(m_service, kPath, kIface, QStringLiteral("Ready"), this, SIGNAL(ready(QString)));
+    bus.connect(m_service, kPath, kIface, QStringLiteral("Unasked"), this, SIGNAL(unasked(QString)));
+    bus.connect(m_service, kPath, kIface, QStringLiteral("Retracted"), this, SIGNAL(retracted(QString)));
     bus.connect(m_service, kPath, kIface, QStringLiteral("Failed"), this, SIGNAL(failed(QString)));
     bus.connect(m_service, kPath, kIface, QStringLiteral("Log"), this, SIGNAL(log(QString)));
     // StartRequested carries (model, serial) on the bus; we forward only the
@@ -51,6 +53,14 @@ void UsbGadgetClient::start()
         emit failed(QStringLiteral("USB helper unavailable: %1 — is the helper service (%2) running?")
                         .arg(w->error().message(), m_service));
     });
+}
+
+void UsbGadgetClient::carAnswered()
+{
+    if (!m_started)
+        return;
+    QDBusConnection::systemBus().asyncCall(
+        QDBusMessage::createMethodCall(m_service, kPath, kIface, QStringLiteral("CarAnswered")));
 }
 
 void UsbGadgetClient::stop()

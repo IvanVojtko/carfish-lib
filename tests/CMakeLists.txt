@@ -89,6 +89,14 @@ if(CARFISHLIB_SYSTEM)
     target_link_libraries(test_dhcp carfish::system Qt5::Test)
     set_target_properties(test_dhcp PROPERTIES AUTOMOC ON)
     add_test(NAME dhcp COMMAND test_dhcp)
+
+    # The wired bring-up's order of things (a car that never asks, staying the
+    # accessory while the cable is in), on a directory of plain files.
+    add_executable(test_usbgadget test_usbgadget.cpp)
+    target_include_directories(test_usbgadget PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/system)
+    target_link_libraries(test_usbgadget carfish::system Qt5::Test)
+    set_target_properties(test_usbgadget PROPERTIES AUTOMOC ON)
+    add_test(NAME usbgadget COMMAND test_usbgadget)
 endif()
 
 # Audio focus and the navigation voice, against the scripted car in headunit.h.

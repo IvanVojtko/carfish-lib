@@ -26,6 +26,14 @@ its connection, against one that is merely quiet.
 FunctionFS endpoints: what was written before `stop()` reaches the car, and a
 car that stopped reading does not hold `stop()` up.
 
+`tests/test_usbgadget.cpp` runs the root helper's wired bring-up (`UsbGadget`)
+on a directory of plain files in place of configfs, sysfs, the accessory driver
+and usb-moded (`gadgetutil::setTestRoot`), with a thread that plays the car:
+the order of things for a car that asks, one that never does, one that asked
+before anybody waited, and the phone staying the accessory until the cable is
+out. Its long waits are cut to a twentieth. It does not touch a kernel; what a
+real controller and a real head unit do is only seen in a car.
+
 `tests/test_credentials.cpp` covers phone identities: a generated certificate
 passes `inspectCredentials()` (v3, RSA-2048, 30 years, key `0600`), PKCS#12 and
 encrypted-PEM imports round trip (and fail with a wrong password or a

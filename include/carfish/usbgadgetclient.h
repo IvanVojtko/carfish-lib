@@ -21,10 +21,22 @@ public:
     ~UsbGadgetClient() override;
 
     void start(); // begin the AOA wait + gadget switch
-    void stop();  // tear down and restore usb-moded
+    void stop();  // end the session (the helper restores usb-moded once the cable is out)
+    // The car sent its first bytes over the transport opened on ready() or
+    // unasked(). After unasked() this is what keeps the accessory: without it
+    // the helper takes it away again and retracted() follows.
+    void carAnswered();
 
 signals:
     void ready(const QString &ffsDir);          // gadget bound; ep0/ep1/ep2 ready
+    // The car set the phone up without asking for Android Auto, and the helper
+    // put the accessory on the bus all the same (a head unit that was answered
+    // "yes" once with nobody waiting does not ask again). Open a transport on
+    // ffsDir as for ready(); whether the car talks to it is not known yet.
+    void unasked(const QString &ffsDir);
+    // The car said nothing to the unasked accessory: it is gone again, and the
+    // helper is back to waiting for the car. Drop the transport.
+    void retracted(const QString &reason);
     void startRequested(const QString &model);  // AOA START seen (diagnostic)
     void failed(const QString &reason);
     void log(const QString &line);

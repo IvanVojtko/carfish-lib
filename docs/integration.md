@@ -259,8 +259,16 @@ connect(usb, &carfish::UsbGadgetClient::ready, this, [this](const QString &ffsDi
     startSession(new carfish::UsbFfsTransport(ffsDir, this));
 });
 connect(usb, &carfish::UsbGadgetClient::failed, this, &App::usbFailed);
-usb->start();          // waits for the car; usb->stop() restores the normal USB mode
+usb->start();          // waits for the car; usb->stop() ends the session
 ```
+
+A car that has the phone on its USB and does not ask for Android Auto gets the
+accessory all the same, once per `start()`: `unasked(ffsDir)` instead of
+`ready`. Start a session on it as above, call `usb->carAnswered()` when the
+transport's first `dataReceived` comes, and drop the session on `retracted()`
+(the helper took the accessory away after 8 s of silence and goes on waiting).
+A client that ignores `unasked` loses nothing but that try. Why:
+[transport-usb.md](transport-usb.md#a-car-that-stops-asking).
 
 **Test server:** `carfish::TcpTransport::server(5277, this)`.
 
